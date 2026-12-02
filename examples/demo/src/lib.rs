@@ -1,16 +1,16 @@
-//! The smallest Laravel Rust app with collaborative documents: y-laravel's
+//! The smallest Laravel Rust app with collaborative documents: yrby-laravel's
 //! provider, its channel, and a route that hands out grants.
 
 use laravel::broadcast::Channels;
 use laravel::foundation::ApplicationBuilder;
 use laravel::prelude::*;
 use serde_json::json;
-use y_laravel::{Yjs, YjsServiceProvider};
+use yrby_laravel::{Yrby, YrbyServiceProvider};
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
-            providers.add(YjsServiceProvider);
+            providers.add(YrbyServiceProvider);
         })
         .with_routing(|routing, _| {
             routing.web(web).api(api).channels(channels).health("/up");
@@ -24,7 +24,7 @@ pub fn create() -> Application {
 fn web(route: &mut Router) {
     // A page visit starts the session and sets the XSRF-TOKEN cookie that
     // Echo's channel authorization (`POST /broadcasting/auth`) needs.
-    route.get("/", async || "Yjs on Laravel Rust");
+    route.get("/", async || "yrby on Laravel Rust");
 }
 
 fn api(route: &mut Router) {
@@ -32,11 +32,11 @@ fn api(route: &mut Router) {
 }
 
 fn channels(channel: &mut Channels) {
-    channel.private("yjs.{token}", y_laravel::authorize_channel);
+    channel.private("yrby.{token}", yrby_laravel::authorize_channel);
 }
 
 /// `GET /api/demo/grant/{id}`: a grant for post `id`'s body. A real app
 /// checks that the user may edit the post first.
-pub async fn grant(Params(id): Params<i64>, yjs: Inject<Yjs>) -> Json<serde_json::Value> {
-    Json(json!({ "grant": yjs.grant(&format!("posts/{id}/body"), "body", 3600) }))
+pub async fn grant(Params(id): Params<i64>, yrby: Inject<Yrby>) -> Json<serde_json::Value> {
+    Json(json!({ "grant": yrby.grant(&format!("posts/{id}/body"), "body", 3600) }))
 }

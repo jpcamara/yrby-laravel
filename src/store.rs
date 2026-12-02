@@ -183,7 +183,7 @@ impl DocumentStore for DatabaseStore {
             // failed compaction only leaves the tail longer; the next append
             // over the threshold tries again.
             if let Err(error) = self.compact(id).await {
-                tracing::warn!(key, %error, "[y-laravel] compaction failed; will retry on a later append");
+                tracing::warn!(key, %error, "[yrby] compaction failed; will retry on a later append");
             }
         }
         Ok(())

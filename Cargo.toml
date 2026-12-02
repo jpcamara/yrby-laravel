@@ -1,7 +1,7 @@
 [package]
-name = "y-laravel"
+name = "yrby-laravel"
 description = "Collaborative documents for Laravel Rust: Yjs sync over HTTP and Reverb, stored in your app's database"
-repository = "https://github.com/jpcamara/y-laravel"
+repository = "https://github.com/jpcamara/yrby-laravel"
 readme = "README.md"
 version = "0.0.1"
 edition = "2024"

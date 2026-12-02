@@ -1,9 +1,9 @@
 {
-  "name": "y-laravel",
+  "name": "yrby-laravel",
   "version": "0.0.1",
-  "description": "The browser side of y-laravel: a yrby-client consumer over Laravel Echo and Reverb",
+  "description": "The browser side of yrby-laravel: a yrby-client consumer over Laravel Echo and Reverb",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/jpcamara/y-laravel.git", "directory": "js" },
+  "repository": { "type": "git", "url": "git+https://github.com/jpcamara/yrby-laravel.git", "directory": "js" },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

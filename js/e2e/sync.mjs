@@ -1,8 +1,8 @@
-// End-to-end: yrby-client against a Laravel Rust app running y-laravel.
+// End-to-end: yrby-client against a Laravel Rust app running yrby-laravel.
 //
 //   clients (yrby-client's DocumentSessionStore + createLaravelConsumer
 //            + laravel-echo/pusher-js)
-//     -> HTTP: examples/demo (y-laravel) -> y_documents + y_document_updates
+//     -> HTTP: examples/demo (yrby-laravel) -> y_documents + y_document_updates
 //     <- Reverb (the app's own `reverb:start`), Pusher protocol
 //
 // Each client has its own Echo, so its own WebSocket, the way two browser tabs
@@ -14,7 +14,7 @@
 //   LATENCY=1 npm run e2e           # also time keystrokes between two clients
 //
 // PG_URL names a server whose user can create databases (default
-// postgres://postgres@127.0.0.1:5432).
+// postgres://yrby@127.0.0.1:55433).
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -33,12 +33,12 @@ const TARGET = process.env.CARGO_TARGET_DIR || path.join(app, "target");
 const HTTP_PORT = Number(process.env.HTTP_PORT || 5171);
 const WS_PORT = Number(process.env.WS_PORT || 8171);
 const API = `http://127.0.0.1:${HTTP_PORT}`;
-const REVERB_KEY = "yjs-e2e-key";
-const scratch = mkdtempSync(path.join(tmpdir(), "y-laravel-"));
+const REVERB_KEY = "yrby-e2e-key";
+const scratch = mkdtempSync(path.join(tmpdir(), "yrby-laravel-"));
 const SQLITE = path.join(scratch, "e2e.sqlite");
 const BACKEND = process.env.E2E_DB === "postgres" ? "postgres" : "sqlite";
-const PG_URL = process.env.PG_URL || "postgres://postgres@127.0.0.1:5432";
-const PG_DATABASE = `y_laravel_e2e_${process.pid}`;
+const PG_URL = process.env.PG_URL || "postgres://yrby@127.0.0.1:55433";
+const PG_DATABASE = `yrby_laravel_e2e_${process.pid}`;
 const DATABASE_URL = BACKEND === "postgres" ? `${PG_URL}/${PG_DATABASE}` : `sqlite://${SQLITE}?mode=rwc`;
 const COMPACT_EVERY = 16;
 // run() exits the process, so clean up on exit.
@@ -52,10 +52,10 @@ const env = {
   APP_DEBUG: "true",
   APP_KEY: `base64:${randomBytes(32).toString("base64")}`,
   LOG_CHANNEL: "stderr",
-  YJS_SECRET: randomBytes(32).toString("hex"),
+  YRBY_SECRET: randomBytes(32).toString("hex"),
   DB_CONNECTION: BACKEND,
   DATABASE_URL,
-  YJS_COMPACT_EVERY: String(COMPACT_EVERY),
+  YRBY_COMPACT_EVERY: String(COMPACT_EVERY),
   CACHE_STORE: "memory",
   SESSION_DRIVER: "memory",
   QUEUE_CONNECTION: "sync",
@@ -131,14 +131,14 @@ async function client(label) {
     socketId: () => echo.socketId(),
     connector: echo.connector,
   };
-  const consumer = createLaravelConsumer({ echo: counted, endpoint: `${API}/api/yjs` });
+  const consumer = createLaravelConsumer({ echo: counted, endpoint: `${API}/api/yrby` });
   const store = DocumentSessionStore.for(consumer);
   const self = {
     label,
     echo,
     heard,
     open(grant) {
-      const lease = store.acquire({ channel: "yjs", grant, name: "body" });
+      const lease = store.acquire({ channel: "yrby", grant, name: "body" });
       return { lease, session: lease.session, text: () => lease.session.doc.getText("content").toString() };
     },
   };
@@ -154,7 +154,7 @@ const grantFor = async (id) => (await (await fetch(`${API}/api/demo/grant/${id}`
 // --- run ---------------------------------------------------------------------
 console.log("building examples/demo...");
 execFileSync("cargo", ["build", "-q"], { cwd: app, stdio: "inherit", env: { ...process.env, CARGO_TARGET_DIR: TARGET } });
-const binary = path.join(TARGET, "debug", "y-laravel-demo");
+const binary = path.join(TARGET, "debug", "yrby-laravel-demo");
 if (BACKEND === "postgres") psql("postgres", `CREATE DATABASE ${PG_DATABASE}`);
 execFileSync(binary, ["migrate"], { cwd: app, env: { ...process.env, ...env }, stdio: verbose ? "inherit" : "ignore" });
 

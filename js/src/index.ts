@@ -1,4 +1,4 @@
-// A CableConsumer for Laravel Rust apps that run y-laravel. Reverb speaks
+// A CableConsumer for Laravel Rust apps that run yrby-laravel. Reverb speaks
 // the Pusher protocol, where the server never sees what a client sends over
 // its socket, so changes go to the app over HTTP and come back to everyone
 // else through Reverb:
@@ -6,11 +6,11 @@
 //   import Echo from "laravel-echo";
 //   const echo = new Echo({ broadcaster: "reverb", ... });
 //   const consumer = createLaravelConsumer({ echo });
-//   new ActionCableProvider(doc, consumer, "yjs", { grant, name: "body" });
+//   new ActionCableProvider(doc, consumer, "yrby", { grant, name: "body" });
 //
-// Opening a document POSTs the grant to /api/yjs/open, which answers with a
+// Opening a document POSTs the grant to /api/yrby/open, which answers with a
 // private channel and the server's SyncStep1. Each message the provider sends
-// is POSTed to /api/yjs/message with Echo's socket id, so the app relays it to
+// is POSTed to /api/yrby/message with Echo's socket id, so the app relays it to
 // everyone but this tab; the response holds the replies for this tab (a sync
 // reply or an ack). Awareness goes peer to peer as a whisper.
 import type { CableConsumer, CableSubscription } from "yrby-client";
@@ -33,7 +33,7 @@ export interface EchoChannelLike {
 
 export interface LaravelConsumerOptions {
   echo: EchoLike;
-  /** Where y-laravel's routes live. */
+  /** Where yrby-laravel's routes live. */
   endpoint?: string;
   /** Extra request headers, such as a CSRF token. */
   headers?: Record<string, string>;
@@ -50,7 +50,7 @@ interface Handlers {
 const UPDATE_EVENT = ".update";
 // A change too large for one Reverb publish arrives as parts, in order.
 const UPDATE_PART_EVENT = ".update-part";
-const AWARENESS_WHISPER = "yjs-awareness";
+const AWARENESS_WHISPER = "yrby-awareness";
 const RETRY_DELAYS_MS = [500, 1_000, 2_000, 5_000, 10_000];
 
 export function createLaravelConsumer(opts: LaravelConsumerOptions): CableConsumer {
@@ -88,7 +88,7 @@ class LaravelSubscription implements CableSubscription {
     private readonly name: string,
     private readonly handlers: Handlers,
   ) {
-    this.#endpoint = (opts.endpoint ?? "/api/yjs").replace(/\/$/, "");
+    this.#endpoint = (opts.endpoint ?? "/api/yrby").replace(/\/$/, "");
     this.#fetch = opts.fetch ?? fetch.bind(globalThis);
     opts.echo.connector?.pusher?.connection?.bind("state_change", this.#onStateChange);
     void this.#open();
@@ -207,7 +207,7 @@ class LaravelSubscription implements CableSubscription {
       body: JSON.stringify(body),
     });
     if (response.status === 403) throw new RejectedError("grant refused");
-    if (!response.ok) throw new Error(`y-laravel ${path}: HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`yrby-laravel ${path}: HTTP ${response.status}`);
     return response.json();
   }
 }

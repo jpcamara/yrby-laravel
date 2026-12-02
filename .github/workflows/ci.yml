@@ -12,11 +12,11 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: yrby
+          POSTGRES_PASSWORD: yrby
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-cmd "pg_isready -U yrby" --health-interval 5s
           --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +33,7 @@ jobs:
       - run: cargo test --features sqlite
       - run: cargo test --features postgres
         env:
-          Y_LARAVEL_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/y_laravel_test
+          YRBY_TEST_POSTGRES_URL: postgres://yrby:yrby@127.0.0.1:5432/yrby_laravel_test
       - name: demo app
         working-directory: examples/demo
         run: cargo fmt --check && cargo clippy -- -D warnings
@@ -44,11 +44,11 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: yrby
+          POSTGRES_PASSWORD: yrby
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-cmd "pg_isready -U yrby" --health-interval 5s
           --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
@@ -70,4 +70,4 @@ jobs:
         run: npm run e2e
         env:
           E2E_DB: postgres
-          PG_URL: postgres://postgres:postgres@127.0.0.1:5432
+          PG_URL: postgres://yrby:yrby@127.0.0.1:5432

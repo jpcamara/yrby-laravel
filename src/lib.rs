@@ -67,6 +67,9 @@ impl ServiceProvider for YrbyServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(async |app| {
             let config = app.config().section::<YrbyConfig>();
+            if config.secret.is_empty() {
+                return Err(laravel::Error::msg("yrby-laravel: set YRBY_SECRET"));
+            }
             Ok(Yrby::new(&config.secret)
                 .store(DatabaseStore::default().compact_every(config.compact_every)))
         });
@@ -78,9 +81,12 @@ impl ServiceProvider for YrbyServiceProvider {
             .add(laravel::db::migrations!("database/migrations"));
     }
 
+    // Console commands boot the app too (`key:generate` on a fresh checkout,
+    // before there is a .env), so a missing secret is a warning here. The
+    // routes fail when they first need it.
     async fn boot(&self, app: &laravel::container::Container) -> laravel::Result<()> {
         if app.config().section::<YrbyConfig>().secret.is_empty() {
-            return Err(laravel::Error::msg("yrby-laravel: set YRBY_SECRET"));
+            tracing::warn!("yrby-laravel: YRBY_SECRET isn't set; its routes will fail until it is");
         }
         Ok(())
     }

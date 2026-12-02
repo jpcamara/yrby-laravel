@@ -66,6 +66,79 @@ const provider = new ActionCableProvider(doc, consumer, "yrby", { grant, name: "
 
 Pass `headers` for a CSRF token if your routes need one.
 
+## How the Rust side works
+
+There are two layers. `yrby-core` holds the rules for syncing and storing a
+Yjs document, with no framework in it. This crate connects those rules to
+Laravel Rust's routes, database and broadcasting.
+
+### What comes from yrby-core
+
+- **`DocumentEngine`** is the sync loop. `open(identity, grant, name)` checks
+  a grant and returns the document's key and the server's SyncStep1.
+  `receive(key, data)` handles one message from a client:
+  - a SyncStep1 is answered with what that client is missing;
+  - a document change is stored, then relayed, then acknowledged;
+  - presence (awareness) is relayed and never stored.
+
+  The engine keeps nothing in memory between calls.
+- **Three traits** are what the engine is built from: `DocumentStore` (where
+  documents live), `Relay` (how a change reaches the other editors) and
+  `DocumentAuthorizer` (which document a grant opens).
+- **`GrantSigner`** is the authorizer. A grant is an HS256 JWT that names one
+  document and one attribute and expires.
+- **`compaction`** is a set of plain functions over bytes: merge a snapshot
+  with its tail, fold a tail into a snapshot, and answer the sync handshake
+  from stored rows.
+
+### What this crate adds
+
+| Piece | Where | What it does |
+|---|---|---|
+| `YrbyServiceProvider` | `src/lib.rs` | Reads `YRBY_SECRET` and `YRBY_COMPACT_EVERY`, registers the `Yrby` service, the two routes and the migration, and refuses to boot without a secret. |
+| `Yrby` | `src/lib.rs` | Signs grants, derives a document's channel name (an HMAC of its key, so the name can't be guessed), and builds an engine for each request. |
+| `open`, `message` | `src/lib.rs` | The route handlers. Each parses the JSON body and calls the engine. |
+| `ReverbRelay` | `src/lib.rs` | Implements `Relay` with `laravel::broadcast`. It publishes to the document's private channel and leaves out the socket named in `X-Socket-ID`. |
+| `DatabaseStore` | `src/store.rs` | Implements `DocumentStore` with `laravel::db`. |
+
+### One keystroke, start to finish
+
+1. The browser POSTs `{grant, name, data: {update, id}}` to
+   `/api/yrby/message`, with Echo's socket id in `X-Socket-ID`.
+2. `message` verifies the grant. Every request carries it, so there is no
+   session on the server and any process can serve any document.
+3. The engine classifies the frame. For a document change it calls
+   `DatabaseStore::append`, which inserts one row into `y_document_updates`.
+4. Only once that row is stored, the engine calls `ReverbRelay::relay`, which
+   broadcasts the change to everyone else on the channel.
+5. Only once that succeeds, the handler answers `[{"ack": id}]`.
+
+If storing or relaying fails, there is no ack and the client sends the change
+again. Nobody sees a change that isn't stored.
+
+### Storage and compaction
+
+- **Appending:** each change is one row. When a document reaches
+  `YRBY_COMPACT_EVERY` rows, the append also compacts.
+- **Compacting:** in one transaction, under a lock on the document's row
+  (`FOR UPDATE` on Postgres; SQLite's write lock does the same job), the store
+  merges the snapshot with every row it read, writes the new snapshot and its
+  state vector, and deletes exactly those rows. A row that arrives during the
+  compaction wasn't read, so it stays for next time.
+- **Merging works on bytes.** It never asks which updates "applied", so an
+  update that arrived before the one it depends on is kept and heals when the
+  missing one arrives.
+- **Joining:** a new client's handshake is answered from the stored rows and
+  the snapshot's stored state vector, without building the document in memory.
+- **Blocking work:** merges run on Tokio's blocking pool, off the async
+  workers.
+
+### Reverb's size limit
+
+Reverb refuses a publish over 10 KB by default. `ReverbRelay` sends a larger
+change as several `update-part` events, in order, and the browser consumer
+puts them back together before handing the change to Yjs.
+
 ## Development
 
 Rust 1.99 (pinned in `rust-toolchain.toml`). The crate needs a database

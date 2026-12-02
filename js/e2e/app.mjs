@@ -54,7 +54,8 @@ const env = {
   DB_CONNECTION: BACKEND,
   DATABASE_URL,
   CACHE_STORE: "memory",
-  SESSION_DRIVER: "memory",
+  // SPIKE: SESSION_DRIVER=database keeps sessions in the app's database.
+  SESSION_DRIVER: process.env.SESSION_DRIVER ?? "memory",
   QUEUE_CONNECTION: "sync",
   BROADCAST_CONNECTION: "reverb",
   REVERB_APP_ID: "1",

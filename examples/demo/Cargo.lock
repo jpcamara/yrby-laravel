@@ -4793,9 +4793,11 @@ dependencies = [
 name = "yrby-laravel-demo"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "laravel-rust",
  "serde",
  "serde_json",
+ "tokio",
  "yrby-laravel",
 ]
 

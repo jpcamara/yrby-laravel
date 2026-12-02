@@ -81,3 +81,63 @@ pub async fn review(
         .await?;
     Ok(Json(json!({ "changed": update.is_some() })))
 }
+
+/// SPIKE. `GET /posts/{post}/socket`: a WebSocket the app itself serves,
+/// with no Reverb in between. The session and the policy are checked on the
+/// upgrade request, like any route. Then each text frame is answered from
+/// inside the socket's task, using the database and yrby, to see whether
+/// app code still works there.
+pub async fn socket(
+    user: Authenticated<User>,
+    post: Post,
+    yrby: Inject<Yrby>,
+    upgrade: axum::extract::ws::WebSocketUpgrade,
+) -> laravel::Result<axum::response::Response> {
+    use axum::extract::ws::Message;
+    user.authorize(PostPolicy::edit, &post).await?;
+    let name = user.name.clone();
+    // axum runs the socket on a plain tokio task, which doesn't have
+    // Laravel's application context, so the database isn't reachable from
+    // it. `laravel::task::spawn` carries the context, so the socket is
+    // handed to a task started here, in the handler.
+    let (hand_over, handed) = tokio::sync::oneshot::channel::<axum::extract::ws::WebSocket>();
+    laravel::task::spawn(async move {
+        let Ok(mut socket) = handed.await else { return };
+        let _ = socket
+            .send(Message::Text(format!("hello {name}").into()))
+            .await;
+        while let Some(Ok(Message::Text(text))) = socket.recv().await {
+            let reply = match text.as_str() {
+                "title" => match Post::query().filter(Post::id.eq(post.id)).first().await {
+                    Ok(Some(found)) => format!("title: {}", found.title),
+                    other => format!("title failed: {:?}", other.map(|_| ()).err()),
+                },
+                "state" => match yrby.state_for(&post, "body").await {
+                    Ok(state) => format!("state: {} bytes", state.map_or(0, |s| s.len())),
+                    Err(error) => format!("state failed: {error}"),
+                },
+                "edit" => match yrby
+                    .edit(&post, "body", |doc| {
+                        let body = doc.get_or_insert_xml_fragment("default");
+                        let text = XmlTextPrelim::new("From the socket.");
+                        body.push_back(
+                            &mut doc.transact_mut(),
+                            XmlElementPrelim::new("paragraph", [text.into()]),
+                        );
+                    })
+                    .await
+                {
+                    Ok(update) => format!("edit: {} bytes", update.map_or(0, |u| u.len())),
+                    Err(error) => format!("edit failed: {error}"),
+                },
+                other => format!("echo: {other}"),
+            };
+            if socket.send(Message::Text(reply.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+    Ok(upgrade.on_upgrade(move |socket| async move {
+        let _ = hand_over.send(socket);
+    }))
+}

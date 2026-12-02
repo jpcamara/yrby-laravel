@@ -21,6 +21,8 @@ pub fn web(route: &mut Router) {
     route.get("/posts/{post}/documents", posts::documents);
     // The server edits the same document, with `yrby.edit`.
     route.post("/posts/{post}/review", posts::review);
+    // SPIKE: a WebSocket served by the app itself.
+    route.get("/posts/{post}/socket", posts::socket);
 }
 
 pub fn channels(channel: &mut Channels) {

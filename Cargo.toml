@@ -1,0 +1,44 @@
+[package]
+name = "laravel-yrby"
+description = "Collaborative documents for Laravel Rust: Yjs sync over HTTP and Reverb, stored in your app's database"
+repository = "https://github.com/jpcamara/laravel-yrby"
+readme = "README.md"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.99"
+authors = ["JP Camara <johnpcamara@gmail.com>"]
+license = "MIT"
+keywords = ["laravel", "yjs", "crdt", "collaboration", "reverb"]
+categories = ["web-programming"]
+# Not publishable until yrby-core is on crates.io.
+publish = false
+
+# The demo app in examples/demo builds on its own.
+[workspace]
+
+# Laravel's `database` feature needs at least one driver to compile. The app
+# picks its driver; these pass one through for building this crate alone.
+[features]
+postgres = ["laravel-rust/database-postgres"]
+mysql = ["laravel-rust/database-mysql"]
+sqlite = ["laravel-rust/database-sqlite"]
+
+[dependencies]
+laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }
+# yrby's sync and storage rules. From git until yrby-core is published: it
+# lives on yrby's Rust server branch (jpcamara/yrby#115).
+yrby-core = { git = "https://github.com/jpcamara/yrby", branch = "feat/rust-anycable-loco", features = ["engine"] }
+async-trait = "0.1.92"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+laravel-rust = { version = "0.1.4", default-features = false, features = ["database-sqlite", "database-postgres"] }
+base64 = "0.23"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+yrs = { version = "0.28.1", features = ["sync"] }

@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: yrby
+          POSTGRES_PASSWORD: yrby
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U yrby" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml picks the version and components.
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            examples/demo
+      - run: cargo fmt --check
+      - run: cargo clippy --features sqlite --all-targets -- -D warnings
+      - run: cargo clippy --features postgres --all-targets -- -D warnings
+      - run: cargo test --features sqlite
+      - run: cargo test --features postgres
+        env:
+          YRBY_TEST_POSTGRES_URL: postgres://yrby:yrby@127.0.0.1:5432/laravel_yrby_test
+      - name: demo app
+        working-directory: examples/demo
+        run: cargo fmt --check && cargo clippy -- -D warnings
+
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: yrby
+          POSTGRES_PASSWORD: yrby
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U yrby" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/demo
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y sqlite3 postgresql-client
+      - working-directory: js
+        run: npm ci && npm run build
+      - name: e2e (SQLite)
+        working-directory: js
+        run: npm run e2e
+      - name: e2e (Postgres)
+        working-directory: js
+        run: npm run e2e
+        env:
+          E2E_DB: postgres
+          PG_URL: postgres://yrby:yrby@127.0.0.1:5432

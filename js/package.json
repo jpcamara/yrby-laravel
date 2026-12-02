@@ -1,0 +1,28 @@
+{
+  "name": "laravel-yrby",
+  "version": "0.0.1",
+  "description": "The browser side of laravel-yrby: a yrby-client consumer over Laravel Echo and Reverb",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/jpcamara/laravel-yrby.git", "directory": "js" },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "files": ["dist", "src"],
+  "private": true,
+  "scripts": {
+    "build": "rm -rf dist && tsc",
+    "e2e": "node --no-warnings e2e/sync.mjs"
+  },
+  "peerDependencies": {
+    "yrby-client": ">=0.7.0"
+  },
+  "devDependencies": {
+    "laravel-echo": "^2.6.3",
+    "pusher-js": "^8.6.0",
+    "typescript": "^5.6.0",
+    "y-protocols": "^1.0.5",
+    "yjs": "^13.6.0",
+    "yrby-client": "^0.7.1"
+  }
+}

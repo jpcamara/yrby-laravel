@@ -1,4 +1,4 @@
-use laravel::db::AnyTransaction;
+use laravel::db::{self, AnyTransaction, Driver};
 
 // yrby-rails' two tables, without the columns that tie a document to a
 // record (record_type, record_id, name), which this crate doesn't use yet.
@@ -20,5 +20,22 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.timestamp("created_at");
             table.index(["document_id"]);
         })
-        .await
+        .await?;
+
+    // The schema builder's binary column is a 64 KB `blob` on MySQL and
+    // MariaDB, too small for a document. Widen them there: a snapshot up to
+    // 4 GB, and an update or a state vector up to 16 MB (the engine refuses
+    // frames over 8 MB). PostgreSQL's bytea and SQLite's blob have no such cap.
+    if matches!(tx.driver(), Driver::MySql | Driver::MariaDb) {
+        db::query!(tx, "ALTER TABLE y_documents MODIFY state LONGBLOB NULL")
+            .statement()
+            .await?;
+        db::query!(tx, "ALTER TABLE y_documents MODIFY state_vector MEDIUMBLOB NULL")
+            .statement()
+            .await?;
+        db::query!(tx, "ALTER TABLE y_document_updates MODIFY payload MEDIUMBLOB NOT NULL")
+            .statement()
+            .await?;
+    }
+    Ok(())
 }

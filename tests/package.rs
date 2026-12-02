@@ -12,10 +12,17 @@ use yrs::{Doc, GetString, StateVector, Text, Transact, Update};
 
 const SECRET: &str = "test-secret-at-least-32-bytes-long!!";
 
-/// SQLite, or the Postgres server in `YRBY_TEST_POSTGRES_URL`.
+/// SQLite, or the server in `YRBY_TEST_DATABASE_URL` (a `postgres://`,
+/// `mysql://` or `mariadb://` URL).
 fn database() -> [(&'static str, &'static str); 2] {
-    match std::env::var("YRBY_TEST_POSTGRES_URL") {
-        Ok(url) => [("DB_CONNECTION", "postgres"), ("DATABASE_URL", url.leak())],
+    match std::env::var("YRBY_TEST_DATABASE_URL") {
+        Ok(url) => {
+            let driver = url.split(':').next().unwrap_or_default().to_string();
+            [
+                ("DB_CONNECTION", driver.leak()),
+                ("DATABASE_URL", url.leak()),
+            ]
+        }
         Err(_) => [
             ("DB_CONNECTION", "sqlite"),
             ("DATABASE_URL", "sqlite://storage/test.sqlite?mode=rwc"),
@@ -329,4 +336,17 @@ async fn a_change_missing_its_dependency_is_kept_and_heals(app: Application) {
 
     send(&app, &updates[0], 0).await;
     assert_eq!(loaded(&app).await, "abcdef");
+}
+
+// MySQL's plain `blob` holds 64 KB, so the migration widens the columns there.
+#[laravel::test(app = create_compacting)]
+async fn a_document_larger_than_64_kb_is_stored_and_compacted(app: Application) {
+    let big = "y".repeat(100_000);
+    let updates = edits(&[&big, "a", "b", "c", "d"]);
+    for (id, update) in updates.iter().enumerate() {
+        send(&app, update, id as i64).await;
+    }
+    // The fourth change compacted the first four, the big one included.
+    assert_eq!(tail_rows().await, 1);
+    assert_eq!(loaded(&app).await, format!("{big}abcd"));
 }

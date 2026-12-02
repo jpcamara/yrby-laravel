@@ -137,26 +137,26 @@ pub trait Relay: Send + Sync + 'static {
 
 ## 5. The store appends a row, and compacts at the threshold
 
+Every query goes through Laravel's query builder, so the same code runs on
+PostgreSQL, MySQL, MariaDB and SQLite.
+
 ```rust
 // src/store.rs
 async fn append(&self, key: &str, update: &[u8]) -> Result<(), StoreError> {
     let id = Self::document_id_or_create(key).await?;
     let payload = update.to_vec();
     let now = laravel::now();
-    db::query!(
-        "INSERT INTO y_document_updates (document_id, payload, created_at) \
-         VALUES ({id}, {payload}, {now})"
-    )
-    .insert()
-    .await
-    .map_err(error)?;
-
-    let rows = db::query!("SELECT COUNT(*) FROM y_document_updates WHERE document_id = {id}")
-        .scalar::<i64>()
+    db::table(UPDATES)
+        .insert(values! { document_id: id, payload: payload, created_at: now })
         .await
-        .map_err(error)?
-        .unwrap_or(0);
-    if rows >= self.compact_every {
+        .map_err(error)?;
+
+    let rows = db::table(UPDATES)
+        .filter(col("document_id").eq(id))
+        .count()
+        .await
+        .map_err(error)?;
+    if rows >= self.compact_every.unsigned_abs() {
         // The update is already durable, so the append has succeeded.
         if let Err(error) = self.compact(id).await {
             tracing::warn!(key, %error, "[yrby] compaction failed; will retry on a later append");
@@ -173,14 +173,24 @@ bytes and never asks which updates "applied": an update that arrived before
 the one it depends on is kept, and heals when the missing one arrives.
 
 ```rust
-// src/store.rs, inside db::transaction(async |tx| { ... })
-// SELECT state ... FOR UPDATE on Postgres; SQLite's write lock does the same job.
-let rows = db::query!(
-    tx,
-    "SELECT id, payload FROM y_document_updates WHERE document_id = {document_id} ORDER BY id"
-)
-.select_as::<(i64, Vec<u8>)>()
-.await?;
+// src/store.rs, inside db::transaction(async |_| { ... })
+// Lock the document's row. SQLite has no row locks; its single writer
+// serializes the transactions instead.
+let Some((_, state)) = db::table(DOCUMENTS)
+    .filter(col("id").eq(document_id))
+    .lock_for_update()
+    .select(["id", "state"])
+    .first::<(i64, Option<Vec<u8>>)>()
+    .await?
+else {
+    return Ok(());
+};
+let rows: Vec<(i64, Vec<u8>)> = db::table(UPDATES)
+    .filter(col("document_id").eq(document_id))
+    .order_by("id")
+    .select(["id", "payload"])
+    .get()
+    .await?;
 
 // The merge is CPU work, so it runs on Tokio's blocking pool.
 let Compaction { state, state_vector, delete } =
@@ -189,17 +199,18 @@ let Compaction { state, state_vector, delete } =
         .map_err(plain)?
         .map_err(plain)?;
 
-db::query!(
-    tx,
-    "UPDATE y_documents SET state = {state}, state_vector = {state_vector}, \
-     updated_at = {now} WHERE id = {document_id}"
-)
-.update()
-.await?;
-db::query!(tx, "DELETE FROM y_document_updates WHERE id IN ({...delete})")
+db::table(DOCUMENTS)
+    .filter(col("id").eq(document_id))
+    .update(values! { state: state, state_vector: state_vector, updated_at: now })
+    .await?;
+db::table(UPDATES)
+    .filter(col("id").is_in(&delete))
     .delete()
     .await?;
 ```
+
+On MySQL and MariaDB the migration widens the binary columns, because the
+schema builder's `binary` is a 64 KB `blob` there.
 
 ## 6. The relay broadcasts through Reverb, to everyone but the sender
 

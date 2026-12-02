@@ -12,6 +12,7 @@
 //
 //   npm run e2e                     # SQLite
 //   E2E_DB=postgres npm run e2e     # Postgres at PG_URL
+//   E2E_DB=mysql npm run e2e        # MySQL at MYSQL_URL (or E2E_DB=mariadb)
 //   LATENCY=1 npm run e2e           # also time keystrokes between two clients
 //
 // PG_URL names a server whose user can create databases (default
@@ -154,9 +155,9 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   }
   const expected = va.text();
   await waitFor("b sees every keystroke", () => vb.text() === expected);
-  const [doc] = sql(`SELECT state IS NOT NULL AS snapshot FROM y_documents WHERE id = ${DOCUMENT}`);
+  const [doc] = sql(`SELECT count(*) AS n FROM y_documents WHERE id = ${DOCUMENT} AND state IS NOT NULL`);
   const [tail] = sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${DOCUMENT}`);
-  check(`the tail folded into a snapshot (${tail.n} rows left, threshold ${COMPACT_EVERY})`, !!doc.snapshot && Number(tail.n) < COMPACT_EVERY);
+  check(`the tail folded into a snapshot (${tail.n} rows left, threshold ${COMPACT_EVERY})`, Number(doc.n) === 1 && Number(tail.n) < COMPACT_EVERY);
   const d = await client("d");
   const vd = d.open(grant);
   await waitFor("a joiner after compaction loads the whole document", () => vd.text() === expected);

@@ -18,6 +18,22 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U yrby" --health-interval 5s
           --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: yrby
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pyrby" --health-interval 5s
+          --health-timeout 5s --health-retries 20
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: yrby
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s
+          --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       # rust-toolchain.toml picks the version and components.
@@ -30,10 +46,18 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --features sqlite --all-targets -- -D warnings
       - run: cargo clippy --features postgres --all-targets -- -D warnings
+      - run: cargo clippy --features mysql --all-targets -- -D warnings
       - run: cargo test --features sqlite
       - run: cargo test --features postgres
         env:
-          YRBY_TEST_POSTGRES_URL: postgres://yrby:yrby@127.0.0.1:5432/yrby_laravel_test
+          YRBY_TEST_DATABASE_URL: postgres://yrby:yrby@127.0.0.1:5432/yrby_laravel_test
+      - run: cargo test --features mysql
+        env:
+          YRBY_TEST_DATABASE_URL: mysql://root:yrby@127.0.0.1:3306/yrby_laravel_test
+      - name: cargo test --features mysql (MariaDB)
+        run: cargo test --features mysql
+        env:
+          YRBY_TEST_DATABASE_URL: mariadb://root:yrby@127.0.0.1:3307/yrby_laravel_test
       - name: demo app
         working-directory: examples/demo
         run: cargo fmt --check && cargo clippy -- -D warnings
@@ -50,6 +74,22 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U yrby" --health-interval 5s
           --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: yrby
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pyrby" --health-interval 5s
+          --health-timeout 5s --health-retries 20
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: yrby
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s
+          --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -59,7 +99,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: sudo apt-get update && sudo apt-get install -y sqlite3 postgresql-client
+      - run: sudo apt-get update && sudo apt-get install -y sqlite3 postgresql-client mysql-client
       - working-directory: js
         run: npm ci && npm run build && npx playwright install --with-deps chromium
       - name: e2e (SQLite)
@@ -71,6 +111,18 @@ jobs:
         env:
           E2E_DB: postgres
           PG_URL: postgres://yrby:yrby@127.0.0.1:5432
+      - name: e2e (MySQL)
+        working-directory: js
+        run: npm run e2e
+        env:
+          E2E_DB: mysql
+          MYSQL_URL: mysql://root:yrby@127.0.0.1:3306
+      - name: e2e (MariaDB)
+        working-directory: js
+        run: npm run e2e
+        env:
+          E2E_DB: mariadb
+          MYSQL_URL: mysql://root:yrby@127.0.0.1:3307
       - name: browser e2e (SQLite)
         working-directory: js
         run: npm run e2e:browser

@@ -20,7 +20,7 @@ it end to end, from real browser pages, on SQLite and Postgres.
 ### 1. Add the crate
 
 Your app needs Laravel's `reverb` feature for broadcasting, along with its
-database driver.
+database driver. PostgreSQL, MySQL, MariaDB and SQLite all work.
 
 ```toml
 # Cargo.toml
@@ -255,6 +255,7 @@ another (the password is `password`), and open "Team notes" in both.
   the channel.
 - **Both** run in CI on SQLite and Postgres, using the built binary's
   `migrate`, `db:seed` and `reverb:start` commands (not the `laravel` CLI).
+  The Node test also runs on MySQL and MariaDB.
 - **Only Chromium** has been tried, and only on `localhost` over plain HTTP.
 
 ## How it works
@@ -283,19 +284,20 @@ driver feature to build on its own:
 
 ```sh
 cargo test --features sqlite
-YRBY_TEST_POSTGRES_URL=postgres://user@localhost/db cargo test --features postgres
+YRBY_TEST_DATABASE_URL=postgres://user@localhost/db cargo test --features postgres
+YRBY_TEST_DATABASE_URL=mysql://root@localhost/db cargo test --features mysql    # or mariadb://
 
 cd js && npm install && npm run build
 npm run e2e                    # Node clients against examples/demo, on SQLite
 npm run e2e:browser            # real browser pages (npx playwright install chromium)
 E2E_DB=postgres npm run e2e    # either one on Postgres at PG_URL
+E2E_DB=mysql npm run e2e       # or on MySQL at MYSQL_URL (E2E_DB=mariadb for MariaDB)
 LATENCY=1 npm run e2e          # also time keystrokes between two clients
 ```
 
 ## Not done yet
 
 - Encryption at rest, and binding a document to a record.
-- MySQL and MariaDB (the store uses `ON CONFLICT`).
 - A document's channel name never expires, while grants do.
 - Someone who joins late doesn't see who is already there for up to 15
   seconds, because the published yrby-client doesn't answer a new peer's

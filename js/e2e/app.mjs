@@ -16,17 +16,26 @@ const HTTP_PORT = Number(process.env.HTTP_PORT || 5171);
 export const WS_PORT = Number(process.env.WS_PORT || 8171);
 export const APP = `http://127.0.0.1:${HTTP_PORT}`;
 export const REVERB_KEY = "yrby-e2e-key";
-export const BACKEND = process.env.E2E_DB === "postgres" ? "postgres" : "sqlite";
+export const BACKEND = ["postgres", "mysql", "mariadb"].includes(process.env.E2E_DB) ? process.env.E2E_DB : "sqlite";
+const MYSQL = BACKEND === "mysql" || BACKEND === "mariadb";
 export const COMPACT_EVERY = 16;
 const scratch = mkdtempSync(path.join(tmpdir(), "yrby-laravel-"));
 const SQLITE = path.join(scratch, "e2e.sqlite");
 const PG_URL = process.env.PG_URL || "postgres://yrby@127.0.0.1:55433";
-const PG_DATABASE = `yrby_laravel_e2e_${process.pid}`;
-const DATABASE_URL = BACKEND === "postgres" ? `${PG_URL}/${PG_DATABASE}` : `sqlite://${SQLITE}?mode=rwc`;
+// MYSQL_URL names a MySQL or MariaDB server, such as mysql://root@127.0.0.1:3306.
+const MYSQL_URL = new URL(process.env.MYSQL_URL || "mysql://root@127.0.0.1:3306");
+const DATABASE = `yrby_laravel_e2e_${process.pid}`;
+const DATABASE_URL = {
+  sqlite: `sqlite://${SQLITE}?mode=rwc`,
+  postgres: `${PG_URL}/${DATABASE}`,
+  mysql: `${MYSQL_URL.href.replace(/\/$/, "")}/${DATABASE}`,
+  mariadb: `${MYSQL_URL.href.replace(/^mysql:/, "mariadb:").replace(/\/$/, "")}/${DATABASE}`,
+}[BACKEND];
 // The scripts end with process.exit, so clean up there.
 process.on("exit", () => {
   rmSync(scratch, { recursive: true, force: true });
-  if (BACKEND === "postgres") psql("postgres", `DROP DATABASE IF EXISTS ${PG_DATABASE} WITH (FORCE)`);
+  if (BACKEND === "postgres") psql("postgres", `DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`);
+  if (MYSQL) mysql("", `DROP DATABASE IF EXISTS ${DATABASE}`);
 });
 
 const env = {
@@ -59,13 +68,30 @@ const env = {
 function psql(database, query) {
   return execFileSync("psql", [`${PG_URL}/${database}`, "-At", "-c", query], { encoding: "utf8" });
 }
-/** Rows from the app's database, read directly. */
+// The mysql client, against either server. Its batch output is tab-separated
+// with a header row.
+function mysql(database, query) {
+  const args = ["-h", MYSQL_URL.hostname, "-P", MYSQL_URL.port || "3306", "-u", decodeURIComponent(MYSQL_URL.username || "root")];
+  if (MYSQL_URL.password) args.push(`-p${decodeURIComponent(MYSQL_URL.password)}`);
+  if (database) args.push(database);
+  return execFileSync("mysql", [...args, "--batch", "-e", query], { encoding: "utf8" });
+}
+function mysqlRows(query) {
+  const [header, ...lines] = mysql(DATABASE, query).trim().split("\n");
+  if (!header) return [];
+  const names = header.split("\t");
+  return lines.map((line) => Object.fromEntries(line.split("\t").map((value, i) => [names[i], value])));
+}
+/** Rows from the app's database, read directly. Numbers may come back as strings. */
 export const sql = (query) => {
-  if (BACKEND === "postgres") return JSON.parse(psql(PG_DATABASE, `SELECT coalesce(json_agg(t), '[]') FROM (${query}) t`));
+  if (MYSQL) return mysqlRows(query);
+  if (BACKEND === "postgres") return JSON.parse(psql(DATABASE, `SELECT coalesce(json_agg(t), '[]') FROM (${query}) t`));
   const out = execFileSync("sqlite3", ["-json", SQLITE, query], { encoding: "utf8" }).trim();
   return out ? JSON.parse(out) : [];
 };
-export const documentId = (post) => `(SELECT id FROM y_documents WHERE key = 'posts/${post}/body')`;
+// `key` is a reserved word in MySQL, so it is quoted the way each database wants.
+const KEY = MYSQL ? "`key`" : '"key"';
+export const documentId = (post) => `(SELECT id FROM y_documents WHERE ${KEY} = 'posts/${post}/body')`;
 
 /** Build the demo (and its page's JavaScript when `page` is set), then migrate, seed and start it. */
 export async function startApp({ page = false } = {}) {
@@ -77,7 +103,8 @@ export async function startApp({ page = false } = {}) {
   }
   const binary = path.join(TARGET, "debug", "yrby-laravel-demo");
   const run = (...args) => execFileSync(binary, args, { cwd: app, env: { ...process.env, ...env }, stdio: verbose ? "inherit" : "ignore" });
-  if (BACKEND === "postgres") psql("postgres", `CREATE DATABASE ${PG_DATABASE}`);
+  if (BACKEND === "postgres") psql("postgres", `CREATE DATABASE ${DATABASE}`);
+  if (MYSQL) mysql("", `CREATE DATABASE ${DATABASE}`);
   run("migrate");
   run("db:seed");
   start("reverb", binary, ["reverb:start"], { cwd: app, env });

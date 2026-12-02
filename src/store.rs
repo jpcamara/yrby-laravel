@@ -1,12 +1,18 @@
 //! A [`DocumentStore`] in the app's database, through `laravel::db`: yrby-rails'
 //! storage, in `y_documents` and `y_document_updates`.
+//!
+//! Every query goes through Laravel's query builder, which writes the SQL for
+//! whichever database the app uses (PostgreSQL, MySQL, MariaDB or SQLite).
 
-use laravel::db::{self, Driver};
+use laravel::db::{self, col, values};
 use yrby_core::compaction::{self, Compaction};
 use yrby_core::store::{DocumentStore, StoreError};
 
 /// How many tail rows trigger a compaction, as in yrby-rails.
 pub const DEFAULT_COMPACT_EVERY: i64 = 64;
+
+const DOCUMENTS: &str = "y_documents";
+const UPDATES: &str = "y_document_updates";
 
 /// An append inserts one tail row. Once a document has `compact_every` rows,
 /// the append also compacts: under a row lock, it merges the snapshot with
@@ -42,8 +48,9 @@ impl DatabaseStore {
     }
 
     async fn document_id(key: &str) -> Result<Option<i64>, StoreError> {
-        db::query!("SELECT id FROM y_documents WHERE key = {key}")
-            .scalar::<i64>()
+        db::table(DOCUMENTS)
+            .filter(col("key").eq(key))
+            .value::<i64>("id")
             .await
             .map_err(error)
     }
@@ -55,13 +62,10 @@ impl DatabaseStore {
             return Ok(id);
         }
         let now = laravel::now();
-        db::query!(
-            "INSERT INTO y_documents (key, created_at, updated_at) VALUES ({key}, {now}, {now}) \
-             ON CONFLICT (key) DO NOTHING"
-        )
-        .statement()
-        .await
-        .map_err(error)?;
+        db::table(DOCUMENTS)
+            .insert_or_ignore([values! { key: key, created_at: now.clone(), updated_at: now }])
+            .await
+            .map_err(error)?;
         Self::document_id(key)
             .await?
             .ok_or_else(|| format!("document {key:?} vanished after insert").into())
@@ -69,19 +73,20 @@ impl DatabaseStore {
 
     /// The tail, read before the snapshot (see [`compaction::merged_state`]).
     async fn tail(id: i64) -> Result<Vec<Vec<u8>>, StoreError> {
-        db::query!("SELECT payload FROM y_document_updates WHERE document_id = {id} ORDER BY id")
-            .select_as::<Vec<u8>>()
+        db::table(UPDATES)
+            .filter(col("document_id").eq(id))
+            .order_by("id")
+            .pluck::<Vec<u8>>("payload")
             .await
             .map_err(error)
     }
 
     async fn snapshot(id: i64) -> Result<Option<Vec<u8>>, StoreError> {
-        Ok(db::query!("SELECT state FROM y_documents WHERE id = {id}")
-            .select_as::<Option<Vec<u8>>>()
+        Ok(db::table(DOCUMENTS)
+            .filter(col("id").eq(id))
+            .value::<Option<Vec<u8>>>("state")
             .await
             .map_err(error)?
-            .into_iter()
-            .next()
             .flatten())
     }
 
@@ -89,33 +94,26 @@ impl DatabaseStore {
     /// with appends: a row that lands mid-compaction is not read, so it
     /// survives and compacts next time.
     pub async fn compact(&self, document_id: i64) -> Result<(), StoreError> {
-        db::transaction(async |tx| {
+        db::transaction(async |_| {
             // Serialize racing compactions on the document row. SQLite has no
-            // row locks; its write lock serializes the transactions instead.
-            let row = match tx.driver() {
-                Driver::Sqlite => {
-                    db::query!(tx, "SELECT state FROM y_documents WHERE id = {document_id}")
-                        .select_as::<Option<Vec<u8>>>()
-                        .await?
-                }
-                _ => {
-                    db::query!(
-                        tx,
-                        "SELECT state FROM y_documents WHERE id = {document_id} FOR UPDATE"
-                    )
-                    .select_as::<Option<Vec<u8>>>()
-                    .await?
-                }
-            };
-            let Some(state) = row.into_iter().next() else {
+            // row locks; its single writer serializes the transactions instead.
+            // The id comes back with the snapshot so that a missing row and
+            // a row with no snapshot yet stay apart.
+            let Some((_, state)) = db::table(DOCUMENTS)
+                .filter(col("id").eq(document_id))
+                .lock_for_update()
+                .select(["id", "state"])
+                .first::<(i64, Option<Vec<u8>>)>()
+                .await?
+            else {
                 return Ok(());
             };
-            let rows = db::query!(
-                tx,
-                "SELECT id, payload FROM y_document_updates WHERE document_id = {document_id} ORDER BY id"
-            )
-            .select_as::<(i64, Vec<u8>)>()
-            .await?;
+            let rows: Vec<(i64, Vec<u8>)> = db::table(UPDATES)
+                .filter(col("document_id").eq(document_id))
+                .order_by("id")
+                .select(["id", "payload"])
+                .get()
+                .await?;
             if rows.is_empty() {
                 return Ok(());
             }
@@ -129,14 +127,12 @@ impl DatabaseStore {
                 .map_err(plain)?;
 
             let now = laravel::now();
-            db::query!(
-                tx,
-                "UPDATE y_documents SET state = {state}, state_vector = {state_vector}, \
-                 updated_at = {now} WHERE id = {document_id}"
-            )
-            .update()
-            .await?;
-            db::query!(tx, "DELETE FROM y_document_updates WHERE id IN ({...delete})")
+            db::table(DOCUMENTS)
+                .filter(col("id").eq(document_id))
+                .update(values! { state: state, state_vector: state_vector, updated_at: now })
+                .await?;
+            db::table(UPDATES)
+                .filter(col("id").is_in(&delete))
                 .delete()
                 .await?;
             Ok(())
@@ -164,21 +160,18 @@ impl DocumentStore for DatabaseStore {
         let id = Self::document_id_or_create(key).await?;
         let payload = update.to_vec();
         let now = laravel::now();
-        db::query!(
-            "INSERT INTO y_document_updates (document_id, payload, created_at) \
-             VALUES ({id}, {payload}, {now})"
-        )
-        .insert()
-        .await
-        .map_err(error)?;
+        db::table(UPDATES)
+            .insert(values! { document_id: id, payload: payload, created_at: now })
+            .await
+            .map_err(error)?;
 
         // The trigger is at-or-over: concurrent appends can jump past it.
-        let rows = db::query!("SELECT COUNT(*) FROM y_document_updates WHERE document_id = {id}")
-            .scalar::<i64>()
+        let rows = db::table(UPDATES)
+            .filter(col("document_id").eq(id))
+            .count()
             .await
-            .map_err(error)?
-            .unwrap_or(0);
-        if rows >= self.compact_every {
+            .map_err(error)?;
+        if rows >= self.compact_every.unsigned_abs() {
             // The update is already durable, so the append has succeeded. A
             // failed compaction only leaves the tail longer; the next append
             // over the threshold tries again.
@@ -194,12 +187,11 @@ impl DocumentStore for DatabaseStore {
             return Ok(Some(compaction::sync_state(None, &[])?));
         };
         let tail = Self::tail(id).await?;
-        let stored = db::query!("SELECT state_vector FROM y_documents WHERE id = {id}")
-            .select_as::<Option<Vec<u8>>>()
+        let stored = db::table(DOCUMENTS)
+            .filter(col("id").eq(id))
+            .value::<Option<Vec<u8>>>("state_vector")
             .await
             .map_err(error)?
-            .into_iter()
-            .next()
             .flatten();
         // Without a stored state vector, read it from the snapshot's bytes.
         let state_vector = match stored {

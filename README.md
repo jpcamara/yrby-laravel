@@ -6,7 +6,7 @@ Collaborative documents for [Laravel Rust](https://laravel.com/rust), built on
 before anyone else sees it, and Reverb carries it to the other editors.
 
 Experimental. Laravel Rust is in beta, and this depends on `yrby-core` from a
-branch of yrby ([jpcamara/yrby#115](https://github.com/jpcamara/yrby/pull/115))
+branch of yrby ([jpcamara/yrby#166](https://github.com/jpcamara/yrby/pull/166))
 until that crate is published.
 
 ## Using it

@@ -3863,7 +3863,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -4672,7 +4672,7 @@ dependencies = [
 [[package]]
 name = "yrby-core"
 version = "0.1.0"
-source = "git+https://github.com/jpcamara/yrby?branch=feat%2Frust-anycable-loco#35e7df5bd3b40bc92d8a4a412cd3d6b49cb54db1"
+source = "git+https://github.com/jpcamara/yrby?branch=feat%2Fyrby-core#8f5e4417e3698dc16248189223b5b8f5f6eedeab"
 dependencies = [
  "async-trait",
  "base64 0.23.1",

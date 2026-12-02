@@ -133,6 +133,12 @@ jobs:
       - name: browser e2e (SQLite)
         working-directory: js
         run: npm run e2e:browser
+      # Two-second grants: a page whose grant expired has to fetch a new one.
+      - name: browser e2e (SQLite, grants that expire)
+        working-directory: js
+        run: npm run e2e:browser
+        env:
+          GRANT_TTL: "2"
       - name: browser e2e (Postgres)
         working-directory: js
         run: npm run e2e:browser

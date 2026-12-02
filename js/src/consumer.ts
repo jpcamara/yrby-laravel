@@ -102,7 +102,20 @@ class LaravelSubscription implements CableSubscription {
         if (this.#stopped || !Array.isArray(replies)) return;
         for (const reply of replies) this.handlers.received?.(reply);
       })
-      .catch(() => {});
+      .catch((error) => {
+        // The app no longer accepts this grant: it expired, or access was
+        // taken away. Say so, as a refused subscription would, so the session
+        // fetches a new grant if it has somewhere to get one. Without this,
+        // the change was resent with the dead grant forever and never saved.
+        if (error instanceof RejectedError && !this.#stopped) {
+          this.#stopped = true;
+          clearTimeout(this.#retryTimer);
+          this.opts.echo.connector?.pusher?.connection?.unbind("state_change", this.#onStateChange);
+          if (this.#channel) this.opts.echo.leave(this.#channel);
+          this.handlers.rejected?.();
+        }
+        // Anything else is retried by the provider, which resends unacked changes.
+      });
   }
 
   whisper(data: unknown): void {

@@ -11,7 +11,11 @@
 //   E2E_DB=postgres npm run e2e:browser
 import { chromium } from "playwright";
 import { APP, BACKEND, documentId, sql, startApp } from "./app.mjs";
-import { check, run, waitFor } from "./harness.mjs";
+import { check, run, sleep, waitFor } from "./harness.mjs";
+
+// GRANT_TTL=2 gives the demo two-second grants, and the test then also checks
+// that a page whose grant has expired gets a new one and keeps saving.
+const GRANT_TTL = Number(process.env.GRANT_TTL ?? 3600);
 
 await startApp({ page: true });
 const browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH || undefined });
@@ -68,6 +72,19 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
     await ada.screenshot({ path: process.env.SCREENSHOT });
   }
 
+  let expected = "Hello from Ada. And from Grace.";
+  if (GRANT_TTL < 60) {
+    let renewals = 0;
+    ada.on("response", (response) => { if (new URL(response.url()).pathname.endsWith("/grant")) renewals++; });
+    await sleep((GRANT_TTL + 2) * 1000); // Ada's grant is now dead
+    await typeInto(ada, " Later.");
+    await waitFor("after her grant expires, Ada's page gets a new one and Grace sees what she types", async () =>
+      (await editorText(grace)) === `${expected} Later.`);
+    expected += " Later.";
+    await waitFor("and it is saved", async () => (await status(ada)) === "synced");
+    check(`the page asked for a new grant (${renewals})`, renewals >= 1);
+  }
+
   await waitFor("everything is saved", async () => (await status(ada)) === "synced" && (await status(grace)) === "synced");
   const [{ n }] = sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${documentId(1)}`);
   check(`the changes are in the database (${n} rows)`, Number(n) > 0);
@@ -81,7 +98,7 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
 
   await ada.reload();
   await waitFor("after a reload, the document comes back from the database",
-    async () => (await editorText(ada)) === "Hello from Ada. And from Grace.");
+    async () => (await editorText(ada)) === expected);
 
   // Mallory is on another team: the app refuses her the page and the grant.
   const mallory = await person("Mallory");

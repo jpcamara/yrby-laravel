@@ -49,6 +49,8 @@ const env = {
   YRBY_COMPACT_EVERY: String(COMPACT_EVERY),
   // ENCRYPT=1 runs the app with documents encrypted at rest.
   YRBY_ENCRYPT: process.env.ENCRYPT ? "true" : "false",
+  // GRANT_TTL=2 makes the demo's grants last two seconds, to watch pages renew them.
+  GRANT_TTL: process.env.GRANT_TTL ?? "3600",
   DB_CONNECTION: BACKEND,
   DATABASE_URL,
   CACHE_STORE: "memory",
@@ -95,7 +97,8 @@ export const sql = (query) => {
 export const exec = (statement) => {
   if (MYSQL) mysql(DATABASE, statement);
   else if (BACKEND === "postgres") psql(DATABASE, statement);
-  else execFileSync("sqlite3", [SQLITE, statement]);
+  // The app is writing to the same file, so wait for the lock.
+  else execFileSync("sqlite3", ["-cmd", ".timeout 5000", SQLITE, statement]);
 };
 // `key` is a reserved word in MySQL, so it is quoted the way each database wants.
 const KEY = MYSQL ? "`key`" : '"key"';

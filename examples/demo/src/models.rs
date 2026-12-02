@@ -30,6 +30,11 @@ pub struct Post {
     pub documents: MorphMany<Document>,
 }
 
+/// A post has yrby documents. None of them need options; to store the body
+/// encrypted, this would say
+/// `const DOCUMENTS: &'static [DocumentOptions] = &[DocumentOptions::new("body").encrypted()];`
+impl yrby_laravel::Collaborative for Post {}
+
 /// Every model in this app that has yrby documents. Laravel's polymorphic
 /// relationships need the list, and only the app knows it.
 #[morph]

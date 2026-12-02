@@ -68,5 +68,19 @@ const showPeople = () => {
 awareness.on("change", showPeople);
 showPeople();
 
+// The button asks the server to write into the document itself (see
+// `posts::review`). Nothing here applies the change: it arrives the way
+// everyone else's changes do.
+document.querySelector("#review").addEventListener("click", async () => {
+  const token = document.cookie.split("; ").find((pair) => pair.startsWith("XSRF-TOKEN="));
+  await fetch(`/posts/${postId}/review`, {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "x-xsrf-token": decodeURIComponent(token?.slice("XSRF-TOKEN=".length) ?? ""),
+    },
+  });
+});
+
 // For the browser test, and for poking at it from the console.
 window.yrby = { editor, session };

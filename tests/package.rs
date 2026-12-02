@@ -1,16 +1,21 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use laravel::auth::{Authenticatable, RememberToken, policy};
 use laravel::broadcast;
 use laravel::container::{Inject, Registrar};
 use laravel::db::{self, col};
 use laravel::foundation::{ApplicationBuilder, ServiceProvider};
+use laravel::hash::PasswordHash;
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use yrby_core::store::DocumentStore;
-use yrby_laravel::{DatabaseStore, Yrby, YrbyServiceProvider};
+use yrby_laravel::{
+    Collaborative, DatabaseStore, DocumentChannels, DocumentOptions, DocumentRoutes, Yrby,
+    YrbyServiceProvider,
+};
 use yrs::sync::{Message, SyncMessage};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -18,6 +23,8 @@ use yrs::{Doc, GetString, StateVector, Text, Transact, Update};
 
 /// The app's side of things. yrby-laravel adds no routes: an app owns one
 /// per document, decides there who may use it, and hands the request over.
+/// A page's body uses the one-line helpers; the others are handlers of the
+/// app's own.
 struct Routes;
 
 impl ServiceProvider for Routes {
@@ -25,6 +32,13 @@ impl ServiceProvider for Routes {
         app.routing().api(|route| {
             route.post("/sync", sync_named);
             route.post("/posts/{post}/body", sync_post);
+            route.post("/notes/{note}/body", sync_note);
+        });
+        app.routing().web(|route| {
+            route.document("/pages/{page}/body", "body", PagePolicy::edit);
+        });
+        app.routing().channels(|channel| {
+            channel.document("body", PagePolicy::edit);
         });
         app.migrations()
             .add(laravel::db::migrations!("tests/migrations"));
@@ -45,6 +59,59 @@ async fn sync_named(yrby: Inject<Yrby>, request: Request) -> laravel::Result<Jso
 pub struct Post {
     pub id: i64,
     pub title: String,
+}
+
+impl Collaborative for Post {}
+
+/// A model that declares its body encrypted, as
+/// `has_collaborative_document :body, encrypted: true` does in Rails.
+#[model]
+pub struct Note {
+    pub id: i64,
+    pub title: String,
+}
+
+impl Collaborative for Note {
+    const DOCUMENTS: &'static [DocumentOptions] = &[DocumentOptions::new("body").encrypted()];
+}
+
+#[model]
+#[derive(Authenticatable)]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    #[serde(skip)]
+    pub password: PasswordHash,
+    #[serde(skip)]
+    pub remember_token: Option<RememberToken>,
+}
+
+/// A model whose document only its author may edit.
+#[model]
+pub struct Page {
+    pub id: i64,
+    pub user_id: i64,
+    pub title: String,
+}
+
+impl Collaborative for Page {}
+
+pub struct PagePolicy;
+
+#[policy]
+impl PagePolicy {
+    pub fn edit(user: &User, page: &Page) -> bool {
+        user.id == page.user_id
+    }
+}
+
+async fn sync_note(
+    note: Note,
+    yrby: Inject<Yrby>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    yrby.sync_for(&note, "body", &request).await
 }
 
 /// A record's document, with the post bound from the route.
@@ -101,6 +168,9 @@ fn configure() -> ApplicationBuilder {
             ("BROADCAST_CONNECTION", "discard"),
         ])
         .with_envs(database())
+        .with_auth(|auth, _| {
+            auth.session::<laravel::model::Users<User>>();
+        })
         .with_providers(|providers| {
             providers.add(YrbyServiceProvider);
             providers.add(Routes);
@@ -608,6 +678,52 @@ async fn documents_are_encrypted_at_rest(app: Application) {
     assert_eq!(loaded(&app).await, "launch codes: swordfish and more");
 }
 
+// Encryption is declared per model and attribute, with YRBY_ENCRYPT off.
+#[laravel::test(app = create)]
+async fn one_models_document_is_encrypted_and_anothers_is_not(app: Application) {
+    let post = laravel::model::create!(Post { title: "Public" })
+        .await
+        .unwrap();
+    let note = laravel::model::create!(Note { title: "Private" })
+        .await
+        .unwrap();
+    let (_, update) = typed("swordfish");
+    for route in [
+        format!("/api/posts/{}/body", post.id),
+        format!("/api/notes/{}/body", note.id),
+    ] {
+        app.post(&route)
+            .header("content-type", "application/json")
+            .body(json!({ "op": "message", "data": { "update": update, "id": 1 } }).to_string())
+            .await
+            .assert_ok();
+    }
+
+    let stored = |key: String| async move {
+        let id = document_id(&key).await;
+        db::table("y_document_updates")
+            .filter(col("document_id").eq(id))
+            .pluck::<Vec<u8>>("payload")
+            .await
+            .unwrap()
+    };
+    let plain = stored(format!("post/{}/body", post.id)).await;
+    assert_eq!(plain.len(), 1);
+    assert!(!plain[0].starts_with(ENCRYPTED) && contains(&plain[0], "swordfish"));
+    let sealed = stored(format!("note/{}/body", note.id)).await;
+    assert_eq!(sealed.len(), 1);
+    assert!(sealed[0].starts_with(ENCRYPTED) && !contains(&sealed[0], "swordfish"));
+
+    // Both read back the same way: reading doesn't need to be told.
+    let yrby = Yrby::new();
+    for state in [
+        yrby.state_for(&post, "body").await.unwrap().unwrap(),
+        yrby.state_for(&note, "body").await.unwrap().unwrap(),
+    ] {
+        assert_eq!(text_of(&state), "swordfish");
+    }
+}
+
 #[laravel::test(app = create)]
 async fn turning_encryption_on_keeps_existing_documents_readable(_app: Application) {
     let plain = DatabaseStore::default().compact_every(100);
@@ -688,4 +804,305 @@ async fn an_encrypted_value_is_about_two_and_a_half_times_its_size(_app: Applica
         stored.len()
     );
     assert!((2.0..3.0).contains(&ratio), "{ratio}");
+}
+
+/// An app that signs channel subscriptions, as one with Reverb does.
+fn create_with_reverb() -> Application {
+    configure()
+        .with_envs([
+            ("BROADCAST_CONNECTION", "reverb"),
+            ("REVERB_APP_ID", "app"),
+            ("REVERB_APP_KEY", "key"),
+            ("REVERB_APP_SECRET", "secret"),
+        ])
+        .create()
+}
+
+async fn user(name: &str) -> User {
+    laravel::model::create!(User {
+        name,
+        email: format!("{name}@example.com"),
+        password: "password",
+    })
+    .await
+    .unwrap()
+}
+
+/// Ada, her page, and Mallory, who may not edit it.
+async fn a_page() -> (User, User, Page) {
+    let ada = user("ada").await;
+    let mallory = user("mallory").await;
+    let page = laravel::model::create!(Page {
+        user_id: ada.id,
+        title: "Ada's page",
+    })
+    .await
+    .unwrap();
+    (ada, mallory, page)
+}
+
+// `route.document(uri, name, ability)` is the whole route.
+#[laravel::test(app = create)]
+async fn the_document_route_checks_who_is_asking_on_every_request(app: Application) {
+    let broadcasts = broadcast::fake();
+    let (ada, mallory, page) = a_page().await;
+    let route = format!("/pages/{}/body", page.id);
+    let post = |body: Value| {
+        app.post(&route)
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(body.to_string())
+    };
+    let (_, update) = typed("mine");
+    let change = json!({ "op": "message", "data": { "update": update, "id": 1 } });
+
+    // Nobody signed in, then someone the policy refuses: neither may open
+    // the document or change it, and nothing they send is kept or sent on.
+    post(json!({ "op": "open" })).await.assert_status(401);
+    post(change.clone()).await.assert_status(401);
+    post(json!({ "op": "open" }))
+        .acting_as(&mallory)
+        .await
+        .assert_status(403);
+    post(change.clone())
+        .acting_as(&mallory)
+        .await
+        .assert_status(403);
+    broadcasts.assert_nothing_broadcasted();
+    assert_eq!(tail_rows().await, 0);
+
+    // The author opens it and writes to it.
+    let opened = post(json!({ "op": "open" })).acting_as(&ada).await;
+    opened.assert_ok();
+    let opened: Value = opened.json();
+    assert_eq!(opened["channel"], format!("yrby.page.{}.body", page.id));
+    let changed = post(change).acting_as(&ada).await;
+    changed.assert_ok();
+    assert_eq!(changed.json(), json!([{ "ack": 1 }]));
+    let state = Yrby::new().state_for(&page, "body").await.unwrap();
+    assert_eq!(text_of(&state.expect("written")), "mine");
+
+    // A page that doesn't exist is a 404, as with any bound route.
+    app.post("/pages/999999/body")
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(json!({ "op": "open" }).to_string())
+        .acting_as(&ada)
+        .await
+        .assert_status(404);
+}
+
+// `channel.document(name, ability)` is the whole channel.
+#[laravel::test(app = create_with_reverb)]
+async fn the_document_channel_lets_in_whoever_the_policy_allows(app: Application) {
+    let (ada, mallory, page) = a_page().await;
+    let subscribe = |channel: String| {
+        app.post("/broadcasting/auth")
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(json!({ "socket_id": "123.456", "channel_name": channel }).to_string())
+    };
+    // The channel a page's body broadcasts on.
+    let body = format!("private-{}", Yrby::channel(&Yrby::key_for(&page, "body")));
+    assert_eq!(body, format!("private-yrby.page.{}.body", page.id));
+
+    let allowed = subscribe(body.clone()).acting_as(&ada).await;
+    allowed.assert_ok();
+    let allowed: Value = allowed.json();
+    assert!(
+        allowed["auth"]
+            .as_str()
+            .is_some_and(|auth| auth.starts_with("key:")),
+        "signed for Reverb: {allowed}"
+    );
+
+    subscribe(body.clone())
+        .acting_as(&mallory)
+        .await
+        .assert_status(403);
+    subscribe(body).await.assert_status(403);
+    // Only the attribute the app registered has a channel.
+    subscribe(format!("private-yrby.page.{}.title", page.id))
+        .acting_as(&ada)
+        .await
+        .assert_status(403);
+    subscribe("private-yrby.page.999999.body".to_string())
+        .acting_as(&ada)
+        .await
+        .assert_status(403);
+}
+
+/// The change a broadcast carries, as a raw Yjs update.
+fn broadcast_update(payload: &Value) -> Vec<u8> {
+    let bytes = STANDARD
+        .decode(payload["update"].as_str().expect("an update"))
+        .unwrap();
+    let Message::Sync(SyncMessage::Update(update)) = Message::decode_v1(&bytes).unwrap() else {
+        panic!("expected a document change, got {payload}");
+    };
+    update
+}
+
+fn append_text(doc: &Doc, text: &str) {
+    let body = doc.get_or_insert_text("body");
+    let mut txn = doc.transact_mut();
+    let end = body.len(&txn);
+    body.insert(&mut txn, end, text);
+}
+
+// As `post.collaborative_document(:body).edit { |doc| ... }` does in Rails.
+#[laravel::test(app = create)]
+async fn a_server_edit_is_stored_and_sent_to_every_open_editor(_app: Application) {
+    let broadcasts = broadcast::fake();
+    let yrby = Yrby::new();
+    let post = laravel::model::create!(Post { title: "Notes" })
+        .await
+        .unwrap();
+
+    // An editor that already has the page open, at the empty document.
+    let editor = Doc::new();
+    let seen = editor.get_or_insert_text("body");
+
+    let update = yrby
+        .edit(&post, "body", |doc| append_text(doc, "Reviewed"))
+        .await
+        .unwrap()
+        .expect("a change");
+    // The block sees what is stored, so a second edit builds on the first.
+    yrby.edit(&post, "body", |doc| {
+        assert_eq!(
+            doc.get_or_insert_text("body").get_string(&doc.transact()),
+            "Reviewed"
+        );
+        append_text(doc, " by ops.");
+    })
+    .await
+    .unwrap()
+    .expect("a change");
+
+    // Each went out to everyone on the document's channel: no socket is
+    // left out, because no browser made the change.
+    let sent = broadcasts.broadcast_named(yrby_laravel::UPDATE_EVENT);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(broadcast_update(&sent[0].payload), update);
+    for broadcast in &sent {
+        assert_eq!(
+            broadcast.channels,
+            [format!("private-yrby.post.{}.body", post.id)]
+        );
+        assert_eq!(broadcast.socket, None);
+        editor
+            .transact_mut()
+            .apply_update(Update::decode_v1(&broadcast_update(&broadcast.payload)).unwrap())
+            .unwrap();
+    }
+    assert_eq!(seen.get_string(&editor.transact()), "Reviewed by ops.");
+
+    // And it is the record's document: stored, bound, and what a page
+    // opening later loads.
+    let stored = yrby.y_doc_for(&post, "body").await.unwrap();
+    assert_eq!(
+        stored
+            .get_or_insert_text("body")
+            .get_string(&stored.transact()),
+        "Reviewed by ops."
+    );
+    let document = yrby.document_for(&post, "body").await.unwrap();
+    assert_eq!(
+        document.expect("bound").key,
+        format!("post/{}/body", post.id)
+    );
+}
+
+#[laravel::test(app = create)]
+async fn a_server_edit_that_changes_nothing_stores_and_sends_nothing(_app: Application) {
+    let broadcasts = broadcast::fake();
+    let yrby = Yrby::new();
+    let post = laravel::model::create!(Post { title: "Notes" })
+        .await
+        .unwrap();
+
+    let update = yrby
+        .edit(&post, "body", |doc| {
+            doc.get_or_insert_text("body");
+        })
+        .await
+        .unwrap();
+    assert_eq!(update, None);
+    broadcasts.assert_nothing_broadcasted();
+    assert_eq!(tail_rows().await, 0);
+    // Reading a document nobody has written gives an empty one.
+    assert_eq!(yrby.state_for(&post, "body").await.unwrap(), None);
+    let empty = yrby.y_doc_for(&post, "body").await.unwrap();
+    assert_eq!(
+        empty
+            .get_or_insert_text("body")
+            .get_string(&empty.transact()),
+        ""
+    );
+}
+
+// Several transactions in one edit go out as one change, deletions included.
+#[laravel::test(app = create)]
+async fn a_server_edit_made_in_several_steps_is_one_change(_app: Application) {
+    let broadcasts = broadcast::fake();
+    let yrby = Yrby::new();
+    let post = laravel::model::create!(Post { title: "Notes" })
+        .await
+        .unwrap();
+    yrby.edit(&post, "body", |doc| append_text(doc, "draft text"))
+        .await
+        .unwrap();
+
+    yrby.edit(&post, "body", |doc| {
+        let body = doc.get_or_insert_text("body");
+        body.remove_range(&mut doc.transact_mut(), 0, 6);
+        append_text(doc, ", final");
+    })
+    .await
+    .unwrap()
+    .expect("a change");
+
+    assert_eq!(
+        broadcasts.broadcast_named(yrby_laravel::UPDATE_EVENT).len(),
+        2
+    );
+    let state = yrby.state_for(&post, "body").await.unwrap().unwrap();
+    assert_eq!(text_of(&state), "text, final");
+}
+
+// A server edit follows the model's declaration, as a browser's change does.
+#[laravel::test(app = create)]
+async fn a_server_edit_of_a_document_declared_encrypted_is_stored_encrypted(_app: Application) {
+    let _broadcasts = broadcast::fake();
+    let yrby = Yrby::new();
+    let note = laravel::model::create!(Note { title: "Private" })
+        .await
+        .unwrap();
+    yrby.edit(&note, "body", |doc| append_text(doc, "swordfish"))
+        .await
+        .unwrap();
+
+    let stored = stored_values().await;
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].starts_with(ENCRYPTED) && !contains(&stored[0], "swordfish"));
+    let state = yrby.state_for(&note, "body").await.unwrap().unwrap();
+    assert_eq!(text_of(&state), "swordfish");
+}
+
+// As `collaborative_document(:body).append(update)` does in Rails.
+#[laravel::test(app = create)]
+async fn append_stores_a_change_without_telling_anyone(_app: Application) {
+    let broadcasts = broadcast::fake();
+    let yrby = Yrby::new();
+    let post = laravel::model::create!(Post { title: "Notes" })
+        .await
+        .unwrap();
+    for update in updates(&["imported ", "text"]) {
+        yrby.append(&post, "body", &update).await.unwrap();
+    }
+    broadcasts.assert_nothing_broadcasted();
+    let state = yrby.state_for(&post, "body").await.unwrap().unwrap();
+    assert_eq!(text_of(&state), "imported text");
+    assert!(yrby.document_for(&post, "body").await.unwrap().is_some());
 }

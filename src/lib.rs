@@ -5,8 +5,30 @@
 //! in your app, and the app relays them to everyone else through Reverb.
 //!
 //! Your app owns that route, one per document, and guards it the way it
-//! guards any other: with the session and a policy. Then it hands the
-//! request to [`Yrby::sync_for`]:
+//! guards any other: with the session and a policy. Three lines set a
+//! document up: the model says it has documents, and the route and its
+//! channel each name the policy method that decides who may edit.
+//!
+//! ```ignore
+//! // src/models.rs
+//! impl Collaborative for Post {}
+//!
+//! // src/routes/web.rs
+//! route.document("/posts/{post}/body", "body", PostPolicy::edit);
+//!
+//! // src/routes/channels.rs
+//! channel.document("body", PostPolicy::edit);
+//! ```
+//!
+//! [`DocumentRoutes::document`] registers the `POST` route. On every request
+//! it requires a signed-in user, finds the record with route model binding,
+//! checks the policy, and hands the request to [`Yrby::sync_for`]. So someone
+//! who loses access is refused on their next change. There are no tokens to
+//! issue, sign or expire. [`DocumentChannels::document`] registers the
+//! private channel the document's changes go out on
+//! (`yrby.post.{post}.body`), with the same check.
+//!
+//! A route that needs more than one policy check is an ordinary handler:
 //!
 //! ```ignore
 //! // POST /posts/{post}/body
@@ -21,10 +43,6 @@
 //! }
 //! ```
 //!
-//! Every request goes through that check, so someone who loses access is
-//! refused on their next change. There are no tokens to issue, sign or
-//! expire, and nothing here decides who may edit: your route does.
-//!
 //! The browser sends the route two kinds of request:
 //!
 //! - `{"op": "open"}` is answered with `{channel, handshake}`: the private
@@ -34,30 +52,29 @@
 //!   leaving out the socket named in `X-Socket-ID`, and answers the messages
 //!   for the sender: a sync reply or `{ack: id}`.
 //!
+//! [`Collaborative`] is also where a model declares a document encrypted,
+//! per attribute, as `has_collaborative_document :body, encrypted: true`
+//! does in yrby's Rails gem.
+//!
 //! [`Yrby::sync_for`] names a document after a record and binds it to that
 //! record in `y_documents`, in the columns Laravel's polymorphic
 //! relationships use (`record_type`, `record_id`, plus `name` for the
-//! attribute). [`Yrby::state_for`], [`Yrby::document_for`] and
-//! [`Yrby::forget`] find it again from the record, and an app can declare its
-//! own `#[morph_to]` model over the table to relate the two.
+//! attribute). Server code reaches the same document through the record:
+//! [`Yrby::edit`] changes it and tells the open editors,
+//! [`Yrby::y_doc_for`] and [`Yrby::state_for`] read it, and
+//! [`Yrby::forget`] deletes it. An app can declare its own `#[morph_to]`
+//! model over the table to relate the two.
 //!
-//! Register [`YrbyServiceProvider`] in `src/app.rs`. A document's changes go
-//! out on a private channel named after its key (see [`Yrby::channel`]), so
-//! authorize that channel in `src/routes/channels.rs` the way you authorize
-//! any other: with the record and the user. For a post's body, which
-//! [`Yrby::sync_for`] keys `post/{id}/body`:
-//!
-//! ```ignore
-//! channel.private("yrby.post.{post}.body", async |post: Post, user: Authenticated<User>| {
-//!     user.can(PostPolicy::edit, &post).await
-//! });
-//! ```
+//! Register [`YrbyServiceProvider`] in `src/app.rs`.
 
+mod routes;
 mod store;
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use laravel::broadcast;
 use laravel::config::{Config, Env, Section};
 use laravel::container::Registrar;
@@ -68,8 +85,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use yrby_core::engine::{DocumentAuthorizer, DocumentEngine, EngineError, Identity, Relay};
 use yrby_core::store::DocumentStore;
+use yrby_core::yrs::sync::{Message, SyncMessage};
+use yrby_core::yrs::updates::decoder::Decode;
+use yrby_core::yrs::updates::encoder::Encode;
+use yrby_core::yrs::{Doc, Transact, Update};
 
+pub use routes::{DocumentChannels, DocumentRoutes};
 pub use store::{DatabaseStore, Document};
+/// The `yrs` this package reads and writes documents with. Use it for the
+/// document [`Yrby::edit`] and [`Yrby::y_doc_for`] hand you, so your app and
+/// this package agree on the version.
+pub use yrby_core::yrs;
 
 /// The broadcast event a relayed change arrives as.
 pub const UPDATE_EVENT: &str = "update";
@@ -105,6 +131,49 @@ impl ServiceProvider for YrbyServiceProvider {
         });
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
+    }
+}
+
+/// Declares a model's collaborative documents, as `has_collaborative_document`
+/// does in yrby's Rails gem. Implement it for every model that has documents;
+/// an empty `impl Collaborative for Post {}` means none of them need options.
+///
+/// ```ignore
+/// impl Collaborative for Post {
+///     const DOCUMENTS: &'static [DocumentOptions] = &[DocumentOptions::new("body").encrypted()];
+/// }
+/// ```
+pub trait Collaborative: Model<Key = i64> {
+    /// The attributes that need options. Any other attribute is stored plain.
+    const DOCUMENTS: &'static [DocumentOptions] = &[];
+
+    /// Whether attribute `name`'s document is stored encrypted.
+    fn encrypts(name: &str) -> bool {
+        Self::DOCUMENTS
+            .iter()
+            .any(|document| document.name == name && document.encrypted)
+    }
+}
+
+/// How one attribute's document is stored.
+#[derive(Debug, Clone, Copy)]
+pub struct DocumentOptions {
+    name: &'static str,
+    encrypted: bool,
+}
+
+impl DocumentOptions {
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            encrypted: false,
+        }
+    }
+
+    /// Encrypt this document at rest with Laravel's encrypter (`APP_KEY`).
+    pub const fn encrypted(mut self) -> Self {
+        self.encrypted = true;
+        self
     }
 }
 
@@ -150,7 +219,7 @@ impl Yrby {
     /// it, this also records which record and attribute the document holds,
     /// so [`document_for`](Self::document_for) and
     /// [`state_for`](Self::state_for) can find it.
-    pub async fn sync_for<M: Model<Key = i64>>(
+    pub async fn sync_for<M: Collaborative>(
         &self,
         record: &M,
         name: &str,
@@ -162,15 +231,16 @@ impl Yrby {
             self.store
                 .bind(&key, M::META.morph, *M::META.key.get(record), name)
                 .await
-                .map_err(|error| laravel::Error::msg(error.to_string()))?;
+                .map_err(plain)?;
         }
-        self.handle(&key, body, socket_of(request)).await
+        self.handle(&key, body, socket_of(request), M::encrypts(name))
+            .await
     }
 
     /// [`sync_for`](Self::sync_for) for a document that belongs to no
     /// record, under any `key`. The same warning applies: authorize first.
     pub async fn sync(&self, key: &str, request: &Request) -> laravel::Result<Json<Value>> {
-        self.handle(key, parse_body(request)?, socket_of(request))
+        self.handle(key, parse_body(request)?, socket_of(request), false)
             .await
     }
 
@@ -179,9 +249,10 @@ impl Yrby {
         key: &str,
         body: SyncRequest,
         socket: Option<String>,
+        encrypt: bool,
     ) -> laravel::Result<Json<Value>> {
         let engine = DocumentEngine::new(
-            self.store.clone(),
+            self.writing(encrypt),
             Arc::new(ReverbRelay { socket }),
             Arc::new(Authorized),
         );
@@ -196,7 +267,7 @@ impl Yrby {
                 let opened = engine
                     .open(&Identity::default(), key, "")
                     .await
-                    .map_err(|error| laravel::Error::msg(error.to_string()))?
+                    .map_err(plain)?
                     .ok_or_else(|| laravel::Error::msg("yrby-laravel: the document didn't open"))?;
                 Ok(Json(json!({
                     "channel": channel,
@@ -204,13 +275,108 @@ impl Yrby {
                 })))
             }
             SyncRequest::Message { data } => {
-                let replies = engine
-                    .receive(key, &data)
-                    .await
-                    .map_err(|error| laravel::Error::msg(error.to_string()))?;
+                let replies = engine.receive(key, &data).await.map_err(plain)?;
                 Ok(Json(Value::Array(replies)))
             }
         }
+    }
+
+    /// The store to write a document through. A document its model declares
+    /// encrypted is written encrypted, whatever YRBY_ENCRYPT says. Reading
+    /// never needs to know: an encrypted value says so itself.
+    fn writing(&self, encrypt: bool) -> Arc<DatabaseStore> {
+        if encrypt {
+            Arc::new(self.store.as_ref().clone().encrypt(true))
+        } else {
+            self.store.clone()
+        }
+    }
+
+    /// Change attribute `name` of `record` from server code, the way a
+    /// browser does: `change` gets the current document, what it changed is
+    /// stored, and every open editor is sent the change. Returns the change
+    /// as a Yjs update, or `None` when `change` wrote nothing.
+    ///
+    /// ```ignore
+    /// use yrby_laravel::yrs::{Text, Transact};
+    ///
+    /// yrby.edit(&post, "body", |doc| {
+    ///     let text = doc.get_or_insert_text("body");
+    ///     let mut txn = doc.transact_mut();
+    ///     let end = text.len(&txn);
+    ///     text.insert(&mut txn, end, "Reviewed by ops.");
+    /// })
+    /// .await?;
+    /// ```
+    ///
+    /// Like [`sync_for`](Self::sync_for), this checks nothing about who is
+    /// asking. It is for code that already may: a job, a command, a handler
+    /// that has authorized its request.
+    pub async fn edit<M: Collaborative>(
+        &self,
+        record: &M,
+        name: &str,
+        change: impl FnOnce(&Doc),
+    ) -> laravel::Result<Option<Vec<u8>>> {
+        let doc = self.y_doc_for(record, name).await?;
+        let changes = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let seen = changes.clone();
+        doc.observe_update_v1("yrby-laravel", move |_, event| {
+            seen.lock().unwrap().push(event.update.clone());
+        })
+        .map_err(plain)?;
+        change(&doc);
+        doc.unobserve_update_v1("yrby-laravel").map_err(plain)?;
+        let changes = std::mem::take(&mut *changes.lock().unwrap());
+        let update = match changes.len() {
+            0 => return Ok(None),
+            1 => changes.into_iter().next().expect("one change"),
+            _ => yrs::merge_updates_v1(&changes).map_err(plain)?,
+        };
+
+        self.append(record, name, &update).await?;
+        let frame = Message::Sync(SyncMessage::Update(update.clone())).encode_v1();
+        let message = json!({ "update": STANDARD.encode(frame) }).to_string();
+        ReverbRelay { socket: None }
+            .relay(&Self::key_for(record, name), message)
+            .await
+            .map_err(plain)?;
+        Ok(Some(update))
+    }
+
+    /// Store one change to attribute `name` of `record`, a Yjs update, and
+    /// return once it is saved. Nobody is told: open editors pick it up when
+    /// they next sync. [`edit`](Self::edit) stores a change and tells them.
+    pub async fn append<M: Collaborative>(
+        &self,
+        record: &M,
+        name: &str,
+        update: &[u8],
+    ) -> laravel::Result<()> {
+        let key = Self::key_for(record, name);
+        let store = self.writing(M::encrypts(name));
+        store
+            .bind(&key, M::META.morph, *M::META.key.get(record), name)
+            .await
+            .map_err(plain)?;
+        store.append(&key, update).await.map_err(plain)
+    }
+
+    /// Attribute `name` of `record` as a `yrs::Doc`, built from storage on
+    /// every call. It is empty if nothing has been written. Changing it
+    /// changes only this copy: use [`edit`](Self::edit) to change the
+    /// document.
+    pub async fn y_doc_for<M: Model<Key = i64>>(
+        &self,
+        record: &M,
+        name: &str,
+    ) -> laravel::Result<Doc> {
+        let doc = Doc::new();
+        if let Some(state) = self.state_for(record, name).await? {
+            let update = Update::decode_v1(&state).map_err(plain)?;
+            doc.transact_mut().apply_update(update).map_err(plain)?;
+        }
+        Ok(doc)
     }
 
     /// The document that holds attribute `name` of `record`, if anyone has
@@ -223,7 +389,7 @@ impl Yrby {
         self.store
             .bound(M::META.morph, *M::META.key.get(record), name)
             .await
-            .map_err(|error| laravel::Error::msg(error.to_string()))
+            .map_err(plain)
     }
 
     /// The contents of attribute `name` of `record`, as one Yjs update, or
@@ -236,7 +402,7 @@ impl Yrby {
         self.store
             .load(&Self::key_for(record, name))
             .await
-            .map_err(|error| laravel::Error::msg(error.to_string()))
+            .map_err(plain)
     }
 
     /// Delete the document that holds attribute `name` of `record`, with
@@ -245,7 +411,7 @@ impl Yrby {
         self.store
             .delete(&Self::key_for(record, name))
             .await
-            .map_err(|error| laravel::Error::msg(error.to_string()))
+            .map_err(plain)
     }
 
     /// The private channel a document's changes go out on, without Pusher's
@@ -346,6 +512,10 @@ impl DocumentAuthorizer for Authorized {
 enum SyncRequest {
     Open,
     Message { data: Value },
+}
+
+fn plain(error: impl std::fmt::Display) -> laravel::Error {
+    laravel::Error::msg(error.to_string())
 }
 
 // `request.json()` reads only `#[laravel::input]` types, so parse the raw body.

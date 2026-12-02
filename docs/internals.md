@@ -6,9 +6,10 @@ it in an app, see the [README](../README.md).
 There are two layers. `yrby-core` holds the rules for syncing and storing a
 Yjs document, with no framework in it. This crate connects those rules to
 Laravel Rust's routes, database and broadcasting. The code below is from
-`src/lib.rs` and `src/store.rs`, trimmed where marked. Sections 1 to 7
-follow one keystroke from the request to the acknowledgment, and section 8
-covers how a document is tied to a record.
+`src/lib.rs`, `src/routes.rs` and `src/store.rs`, trimmed where marked.
+Sections 1 to 7 follow one keystroke from the request to the acknowledgment.
+Section 8 covers how a document is tied to a record, section 9 what a model
+declares, and section 10 how server code edits a document.
 
 ## 1. The provider adds a service and a migration, and no routes
 
@@ -37,18 +38,65 @@ who may edit, and holds no secret.
 
 ## 2. The app's route authorizes, and the key names the channel
 
-The app calls `sync_for` from a handler of its own, after its checks:
+The app registers the route, so it is in the app's `web` group, behind the
+app's middleware:
 
 ```rust
-// examples/demo/src/handlers/posts.rs
-pub async fn body(
-    user: Authenticated<User>,
-    post: Post,
-    yrby: Inject<Yrby>,
-    request: Request,
-) -> laravel::Result<Json<Value>> {
-    user.authorize(PostPolicy::edit, &post).await?;
-    yrby.sync_for(&post, "body", &request).await
+// examples/demo/src/routes.rs
+route.document("/posts/{post}/body", "body", PostPolicy::edit);
+channel.document("body", PostPolicy::edit);
+```
+
+`route.document` is an extension trait on Laravel's `Router`. It registers
+an ordinary `POST` handler, the one an app would otherwise write by hand,
+and returns the `Route`:
+
+```rust
+// src/routes.rs
+impl DocumentRoutes for Router {
+    fn document<M, U, A, K>(&mut self, uri: &str, name: &'static str, ability: A) -> &mut Route
+    where
+        M: Collaborative + RouteModel,
+        U: Authenticatable,
+        A: for<'a> Ability<U, &'a M, K> + 'static,
+        K: 'static,
+    {
+        self.post(
+            uri,
+            move |user: Authenticated<U>, Bound(record): Bound<M>, yrby: Inject<Yrby>, request: Request| async move {
+                user.authorize(ability, &record).await?;
+                yrby.sync_for(&record, name, &request).await
+            },
+        )
+    }
+}
+```
+
+- **`Authenticated<U>`** is Laravel's extractor for the signed-in user. A
+  guest never reaches the closure.
+- **`Bound<M>`** is route model binding for a type the handler doesn't name:
+  it finds the record from the route's `{post}`, or answers `404`.
+- **`Ability<U, &M, K>`** is what a `#[policy]` method is, so
+  `PostPolicy::edit` fixes both `U` and `M` and the call names neither.
+- **`user.authorize`** answers `403` when the policy says no.
+
+A package can't register a channel on its own: `routing.channels(...)`
+defines the one `/broadcasting/auth` route, and it belongs to the app. So
+`channel.document` is an extension trait on `Channels`, called from the
+app's own channel list:
+
+```rust
+// src/routes.rs
+impl DocumentChannels for Channels {
+    fn document<M, U, A, K>(&mut self, name: &str, ability: A) -> &mut Self {
+        // The channel of `Yrby::key_for`'s key, with the record's id as the
+        // parameter route model binding looks for: `yrby.post.{post}.body`.
+        let part = |part: &str| Yrby::channel(part)["yrby.".len()..].to_string();
+        let pattern = format!("yrby.{}.{{{}}}.{}", part(M::META.morph), M::PARAMETER, part(name));
+        self.private(&pattern, move |Bound(record): Bound<M>, user: Authenticated<U>| async move {
+            user.can(ability, &record).await
+        })
+    }
 }
 ```
 
@@ -97,9 +145,10 @@ async fn handle(
     key: &str,
     body: SyncRequest,
     socket: Option<String>,   // from X-Socket-ID
+    encrypt: bool,            // what the model declared (section 9)
 ) -> laravel::Result<Json<Value>> {
     let engine = DocumentEngine::new(
-        self.store.clone(),
+        self.writing(encrypt),
         Arc::new(ReverbRelay { socket }),
         Arc::new(Authorized),
     );
@@ -253,8 +302,9 @@ db::table(UPDATES)
 On MySQL and MariaDB the migration widens the binary columns, because the
 schema builder's `binary` is a 64 KB `blob` there.
 
-With `YRBY_ENCRYPT=true`, the store encrypts each update and snapshot before
-writing it and decrypts on the way back, inside the same blocking tasks as
+When a document is encrypted (its model declares it, or `YRBY_ENCRYPT=true`
+covers every document; see section 9), the store encrypts each update and
+snapshot before writing it and decrypts on the way back, inside the same blocking tasks as
 the merges. It uses `laravel::crypt`, which only handles strings, so the
 bytes go in as base64 after the document's key, and the result is stored
 behind a five-byte marker:
@@ -368,7 +418,7 @@ pub fn key_for<M: Model>(record: &M, name: &str) -> String {
     format!("{}/{}/{}", M::META.morph, M::META.key.get(record), name)
 }
 
-pub async fn sync_for<M: Model<Key = i64>>(
+pub async fn sync_for<M: Collaborative>(
     &self,
     record: &M,
     name: &str,
@@ -381,9 +431,9 @@ pub async fn sync_for<M: Model<Key = i64>>(
         self.store
             .bind(&key, M::META.morph, *M::META.key.get(record), name)
             .await
-            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+            .map_err(plain)?;
     }
-    self.handle(&key, body, socket_of(request)).await
+    self.handle(&key, body, socket_of(request), M::encrypts(name)).await
 }
 ```
 
@@ -419,3 +469,97 @@ declares its own small model over `y_documents`. Because `record_type` holds
 the model's morph name, that model's `MorphType` reads the rows as they are.
 The README shows the demo's, and the end-to-end test checks
 `post.documents()` against it.
+
+## 9. A model declares its documents, and which are encrypted
+
+yrby's Rails gem declares a document on the model
+(`has_collaborative_document :body, encrypted: true`). Here that is a trait
+with one associated constant, so the declaration is data the compiler
+checks and costs nothing at run time:
+
+```rust
+// src/lib.rs
+pub trait Collaborative: Model<Key = i64> {
+    /// The attributes that need options. Any other attribute is stored plain.
+    const DOCUMENTS: &'static [DocumentOptions] = &[];
+
+    fn encrypts(name: &str) -> bool {
+        Self::DOCUMENTS
+            .iter()
+            .any(|document| document.name == name && document.encrypted)
+    }
+}
+
+// An app's model:
+impl Collaborative for Post {
+    const DOCUMENTS: &'static [DocumentOptions] = &[DocumentOptions::new("body").encrypted()];
+}
+```
+
+Everything that writes a record's document asks for `M: Collaborative`, and
+picks its store from the declaration:
+
+```rust
+// src/lib.rs
+fn writing(&self, encrypt: bool) -> Arc<DatabaseStore> {
+    if encrypt {
+        Arc::new(self.store.as_ref().clone().encrypt(true))
+    } else {
+        self.store.clone()
+    }
+}
+```
+
+- **Only writing needs the declaration.** An encrypted value starts with a
+  marker (section 5), so reading works the same for every document, and
+  `state_for` asks only for a `Model`.
+- **`YRBY_ENCRYPT=true` is the store's own default,** so it encrypts every
+  document, declared or not. The Rails gem has no such switch.
+- **The clone is two fields,** the compaction threshold and the flag. The
+  store holds no connection; it uses Laravel's.
+
+## 10. Server code edits a document the way a browser does
+
+`edit` loads the document, lets a closure change it, and collects what
+changed by listening to the document rather than comparing before and after.
+A comparison of state vectors would miss a deletion, which adds nothing new.
+
+```rust
+// src/lib.rs, trimmed
+pub async fn edit<M: Collaborative>(
+    &self,
+    record: &M,
+    name: &str,
+    change: impl FnOnce(&Doc),
+) -> laravel::Result<Option<Vec<u8>>> {
+    let doc = self.y_doc_for(record, name).await?;
+    let changes = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let seen = changes.clone();
+    doc.observe_update_v1("yrby-laravel", move |_, event| {
+        seen.lock().unwrap().push(event.update.clone());
+    })?;
+    change(&doc);
+    // One update per transaction the closure ran; merged into one change.
+    let update = match changes.len() {
+        0 => return Ok(None),
+        1 => /* the one */,
+        _ => yrs::merge_updates_v1(&changes)?,
+    };
+
+    self.append(record, name, &update).await?;      // bind, then store
+    let frame = Message::Sync(SyncMessage::Update(update.clone())).encode_v1();
+    ReverbRelay { socket: None }                    // nobody is left out
+        .relay(&Self::key_for(record, name), json!({ "update": STANDARD.encode(frame) }).to_string())
+        .await?;
+    Ok(Some(update))
+}
+```
+
+The order is the engine's: stored first, then relayed. The broadcast is the
+same `update` event a browser's change goes out as, through the same relay,
+so a large server edit is split into parts the same way (section 6). No
+socket is excluded, because no browser made the change.
+
+Two server edits at once are safe for the same reason two browsers are:
+each loads its own `Doc` with its own client id, and Yjs merges the results.
+

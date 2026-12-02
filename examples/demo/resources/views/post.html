@@ -5,7 +5,8 @@
     <h1>{{ title }}</h1>
     <form class="inline" method="POST" action="/logout">{{ csrf_field() }}<span class="muted">{{ name }}</span> <button type="submit">Sign out</button></form>
 </header>
-<p class="muted">Status: <span id="status">connecting</span> · Here now: <span id="people">just you</span></p>
+<p class="muted">Status: <span id="status">connecting</span> · Here now: <span id="people">just you</span>
+    · <button type="button" id="review">Add a note from the server</button></p>
 <div id="editor"
      data-post-id="{{ post_id }}"
      data-user-name="{{ name }}"

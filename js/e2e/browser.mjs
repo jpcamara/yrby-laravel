@@ -68,7 +68,12 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
     await ada.screenshot({ path: process.env.SCREENSHOT });
   }
 
-  const expected = "Hello from Ada. And from Grace.";
+  // The server writes into the document too (`yrby.edit` in the demo's
+  // `posts::review`). Open editors get it like anyone else's change.
+  const expected = "Hello from Ada. And from Grace.\n\nReviewed by Ada.";
+  await ada.click("#review");
+  await waitFor("a change the server made shows up in Ada's editor", async () => (await editorText(ada)) === expected);
+  await waitFor("and in Grace's", async () => (await editorText(grace)) === expected);
   await waitFor("everything is saved", async () => (await status(ada)) === "synced" && (await status(grace)) === "synced");
   // Rows waiting in the tail, or a snapshot they were folded into: right
   // after a compaction the tail is empty.

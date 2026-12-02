@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use laravel::view::View;
 use serde_json::{Value, json};
 use yrby_laravel::Yrby;
+use yrby_laravel::yrs::{Transact, XmlElementPrelim, XmlFragment, XmlTextPrelim};
 
 use crate::config::ReverbClient;
 use crate::models::{Document, Post, PostPolicy, User};
@@ -59,16 +60,24 @@ pub async fn documents(user: Authenticated<User>, post: Post) -> laravel::Result
     )))
 }
 
-/// `POST /posts/{post}/body`: the post's body, as a yrby document. The
-/// editor page sends every change here, so every change is checked against
-/// the session and the policy: a guest gets a `401`, and someone who may not
-/// edit the post, or no longer may, a `403`.
-pub async fn body(
+/// `POST /posts/{post}/review`: the server writes into the post's body, and
+/// every open editor shows it. A job or a console command would call
+/// `yrby.edit` the same way.
+pub async fn review(
     user: Authenticated<User>,
     post: Post,
     yrby: Inject<Yrby>,
-    request: Request,
 ) -> laravel::Result<Json<Value>> {
     user.authorize(PostPolicy::edit, &post).await?;
-    yrby.sync_for(&post, "body", &request).await
+    let note = format!("Reviewed by {}.", user.name);
+    let update = yrby
+        .edit(&post, "body", |doc| {
+            // Tiptap keeps its content in the XML fragment "default", where
+            // a paragraph is an element that holds text.
+            let body = doc.get_or_insert_xml_fragment("default");
+            let paragraph = XmlElementPrelim::new("paragraph", [XmlTextPrelim::new(note).into()]);
+            body.push_back(&mut doc.transact_mut(), paragraph);
+        })
+        .await?;
+    Ok(Json(json!({ "changed": update.is_some() })))
 }

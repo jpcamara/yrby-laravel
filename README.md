@@ -5,9 +5,15 @@ Collaborative documents for [Laravel Rust](https://laravel.com/rust), built on
 [Yjs](https://yjs.dev) document, every change is stored in your app's database
 before anyone else sees it, and Reverb carries it to the other editors.
 
-A document is a route in your app. You guard it the way you guard any route,
-with the session and a policy, and every change goes through that check.
-There are no tokens to issue or expire.
+A document is a route in your app, guarded the way you guard any route: with
+the session and a policy. Every change goes through that check, and there
+are no tokens to issue or expire. Setting one up takes three lines:
+
+```rust
+impl Collaborative for Post {}                                    // the model
+route.document("/posts/{post}/body", "body", PostPolicy::edit);  // its route
+channel.document("body", PostPolicy::edit);                      // its channel
+```
 
 Experimental. Laravel Rust is in beta, and this depends on `yrby-core` from a
 branch of yrby ([jpcamara/yrby#166](https://github.com/jpcamara/yrby/pull/166))
@@ -52,7 +58,7 @@ identifies each app by an id, a public key and a secret. For local
 development any values work, as long as the app and `reverb:start` read the
 same ones. `reverb:start` won't run without all three.
 
-### 3. Register the provider and the channel
+### 3. Register the provider
 
 ```rust
 // src/lib.rs
@@ -74,32 +80,8 @@ pub fn configure() -> ApplicationBuilder {
 }
 ```
 
-A document's changes go out on a private channel named after its key: the
-body of post 42 is the document `post/42/body`, which broadcasts on
-`yrby.post.42.body`. So you authorize
-it like any other Laravel channel, with the record and the user. Laravel runs
-the callback each time someone subscribes:
-
-```rust
-// src/routes.rs
-pub fn channels(channel: &mut Channels) {
-    channel.private("yrby.post.{post}.body", may_edit);
-}
-
-/// A post's body is the document `post/{id}/body`, and its changes go out
-/// on this channel. Laravel runs this each time someone subscribes, so a
-/// person who leaves the team can't listen in again. It is the same policy
-/// the body's route checks.
-async fn may_edit(post: Post, user: Authenticated<User>) -> laravel::Result<bool> {
-    user.can(PostPolicy::edit, &post).await
-}
-```
-
-The channel's name is no secret, so this callback is what keeps a document's
-changes private. Laravel refuses any channel you haven't registered.
-
 The provider adds the `Yrby` service and a migration for two tables. It adds
-no routes: a document's route is yours, in step 5.
+no routes and no channels: a document's are yours, in step 5.
 
 ### 4. Create the tables
 
@@ -109,14 +91,15 @@ laravel migrate        # or: cargo run -- migrate
 
 This creates `y_documents` and `y_document_updates`.
 
-### 5. Give the document a route, and guard it
+### 5. Declare the document, its route and its channel
 
-The browser sends every change to a route in your app. You decide who may
-use it, with whatever authorization you already have, and hand the request
-to yrby. In the demo, a policy says everyone on a post's team may edit it:
+Say which model has documents, and who may edit them. In the demo, a policy
+says everyone on a post's team may edit it:
 
 ```rust
 // src/models.rs
+impl Collaborative for Post {}
+
 pub struct PostPolicy;
 
 #[policy]
@@ -128,7 +111,53 @@ impl PostPolicy {
 }
 ```
 
-The route for a post's body checks that policy, then calls `sync_for`:
+Then give the post's body a route and a channel, each naming that policy
+method:
+
+```rust
+// src/routes.rs
+use yrby_laravel::{DocumentChannels, DocumentRoutes};
+
+pub fn web(route: &mut Router) {
+    route.document("/posts/{post}/body", "body", PostPolicy::edit);
+}
+
+pub fn channels(channel: &mut Channels) {
+    channel.document("body", PostPolicy::edit);
+}
+```
+
+`route.document` registers `POST /posts/{post}/body`, which the browser sends
+every change to. `channel.document` registers the private channel those
+changes go out on, `yrby.post.{post}.body`. The model and the user type come
+from the policy method, so neither line names them.
+
+- **Every request is checked.** Opening the document and each change after
+  it all come through the route, so they all meet the session, Laravel's
+  CSRF protection and your policy. A guest gets a `401`, someone who may not
+  edit the post a `403`, and a post that doesn't exist a `404`.
+- **Losing access takes effect on the next change.** Someone taken off the
+  team while their page is open has their next keystroke refused; it is not
+  stored and nobody else receives it.
+- **The channel is checked each time someone subscribes,** with the same
+  policy. Its name is no secret, so that check is what keeps a document's
+  changes private. Laravel refuses any channel you haven't registered.
+- **It costs about a millisecond per change.** That is what the session,
+  user and post lookups added when measured in a browser, with sessions kept
+  in the database, on both Postgres and SQLite.
+- **`route.document` returns the route,** so you can add middleware or a
+  name to it as you would to any other.
+
+The document is named after the record: the model's morph name, its id and
+the attribute, so `post/42/body`. That is also recorded in the database,
+which is how the app finds the document later (see
+[A record's documents](#a-records-documents)).
+
+#### When one policy method isn't enough
+
+The two helpers are short for a handler and a channel callback you can write
+yourself, for a route that needs more than one check or a user from another
+guard:
 
 ```rust
 // src/handlers/posts.rs
@@ -141,31 +170,17 @@ pub async fn body(
     user.authorize(PostPolicy::edit, &post).await?;
     yrby.sync_for(&post, "body", &request).await
 }
-```
 
-```rust
 // src/routes.rs
 route.post("/posts/{post}/body", posts::body);
+channel.private("yrby.post.{post}.body", async |post: Post, user: Authenticated<User>| {
+    user.can(PostPolicy::edit, &post).await
+});
 ```
 
-- **Every request is checked.** Opening the document and each change after
-  it all come through this route, so they all meet the session, Laravel's
-  CSRF protection and your policy. A guest gets a `401`, and someone who may
-  not edit the post a `403`.
-- **Losing access takes effect on the next change.** Someone taken off the
-  team while their page is open has their next keystroke refused; it is not
-  stored and nobody else receives it.
-- **`sync_for` checks nothing itself.** Whoever reaches it may read and
-  change the document, so never call it before authorizing.
-- **It costs about a millisecond per change.** That is what the session,
-  user and post lookups added when measured in a browser, with sessions kept
-  in the database, on both Postgres and SQLite.
-
-`sync_for(&record, name, &request)` names the document after the record: the
-model's morph name, its id and the attribute, so `post/42/body`. It also
-records that binding, which is how the app finds the document later (see
-[A record's documents](#a-records-documents)). For a document that belongs to
-no record, `yrby.sync(key, &request)` takes any key.
+`sync_for` checks nothing itself. Whoever reaches it may read and change the
+document, so never call it before authorizing. For a document that belongs
+to no record, `yrby.sync(key, &request)` takes any key.
 
 ### 6. Run the app and Reverb
 
@@ -258,7 +273,7 @@ using yrby-client's own API.
 
 ### A record's documents
 
-`sync_for` stores which record a document belongs to in `y_documents`, as
+yrby stores which record a document belongs to in `y_documents`, as
 `record_type`, `record_id` and `name`: the columns Laravel's polymorphic
 relationships use, with the model's own morph name in `record_type`. So you
 relate records to their documents the way you relate anything else. Laravel
@@ -308,29 +323,77 @@ let documents = post.documents().order_by(Document::id.asc()).get().await?;
 - **`name` is the attribute,** so a post with a `body` and a `summary` has
   two documents.
 - **The model leaves the contents out on purpose,** so loading the
-  relationship never drags a snapshot along. To read a document's contents,
-  call `yrby.state_for(&post, "body")`, which gives one Yjs update to apply
-  to a `yrs::Doc`.
+  relationship never drags a snapshot along. Read a document's contents
+  with `yrby.y_doc_for`, below.
 - **When a record is deleted,** call `yrby.forget(&post, "body")` to delete
   its document and the changes stored for it.
 - **The record's key has to be an integer** for now.
+
+### Reading and editing from server code
+
+Inject `Yrby` into a handler, a job or a command, and reach a document
+through its record. `edit` changes it the way a browser does: your closure
+gets the current document, what it changed is stored, and every open editor
+receives it.
+
+```rust
+use yrby_laravel::yrs::{Transact, XmlElementPrelim, XmlFragment, XmlTextPrelim};
+
+// From the demo: add a paragraph to a post's body. Tiptap keeps its content
+// in the XML fragment "default", where a paragraph is an element holding text.
+yrby.edit(&post, "body", |doc| {
+    let body = doc.get_or_insert_xml_fragment("default");
+    let paragraph = XmlElementPrelim::new("paragraph", [XmlTextPrelim::new(note).into()]);
+    body.push_back(&mut doc.transact_mut(), paragraph);
+})
+.await?;
+```
+
+| Call | What it does |
+|---|---|
+| `yrby.edit(&post, "body", \|doc\| ...)` | Changes the document, stores the change and sends it to every open editor. Gives back the change, or `None` if the closure wrote nothing. |
+| `yrby.y_doc_for(&post, "body")` | The document as a `yrs::Doc`, built from the database on each call. Empty if nothing has been written. |
+| `yrby.state_for(&post, "body")` | The same contents as one Yjs update, or `None`. |
+| `yrby.append(&post, "body", &update)` | Stores a Yjs update you already have, such as an import. Nobody is told; editors get it when they next sync. |
+| `yrby.document_for(&post, "body")` | The document's row: its key and the record it belongs to. |
+| `yrby.forget(&post, "body")` | Deletes the document and every change stored for it. |
+
+- **Use `yrby_laravel::yrs`** for the document's types. It is the `yrs` this
+  package was built with, so the versions can't drift apart.
+- **What goes in the document depends on your editor.** Tiptap and
+  ProseMirror keep an XML fragment, a plain textarea binding a `Y.Text`.
+- **None of these check who is asking.** They are for code that already may.
 
 ### Settings
 
 | Setting | Where | Default | What it does |
 |---|---|---|---|
+| `DocumentOptions::encrypted()` | the model | off | Encrypt one attribute's document at rest. See below. |
+| `YRBY_ENCRYPT` | `.env` | `false` | Encrypt every document at rest, declared or not. |
 | `YRBY_COMPACT_EVERY` | `.env` | `64` | How many changes a document collects before they're merged into its snapshot. |
-| `YRBY_ENCRYPT` | `.env` | `false` | Encrypt documents at rest. See below. |
 | `onRefused` | `openDocument` | none | Called with the HTTP status when the app refuses a request for the document. |
 | `headers` | `openDocument` | none | Extra headers on the requests to the document's route. |
 | `fetch` | `openDocument` | the browser's | A `fetch` of your own, for a route on another origin or a client that isn't a browser. |
 
 ### Encryption at rest
 
-Set `YRBY_ENCRYPT=true` and yrby encrypts every update and snapshot it
-writes, with Laravel's own encrypter. That means your `APP_KEY` and
-`APP_CIPHER`, and after a key rotation, the old keys in `APP_PREVIOUS_KEYS`
-still read what they wrote.
+Declare it on the model, per attribute:
+
+```rust
+// src/models.rs
+use yrby_laravel::{Collaborative, DocumentOptions};
+
+impl Collaborative for Post {
+    const DOCUMENTS: &'static [DocumentOptions] = &[DocumentOptions::new("body").encrypted()];
+}
+```
+
+Every update and snapshot yrby writes for a post's body is then encrypted
+with Laravel's own encrypter, whether it came from a browser or from
+`yrby.edit`. That means your `APP_KEY` and `APP_CIPHER`, and after a key
+rotation, the old keys in `APP_PREVIOUS_KEYS` still read what they wrote.
+Other attributes and other models stay plain. `YRBY_ENCRYPT=true` encrypts
+every document instead, declared or not.
 
 - **Turning it on or off is safe.** An encrypted value is marked as such, so
   existing documents stay readable either way. A document's next compaction
@@ -344,6 +407,21 @@ still read what they wrote.
   update).
 - **Presence isn't stored at all,** and changes still cross Reverb as they
   did before. This protects the database, not the wire; use TLS for that.
+
+### Coming from yrby's Rails gem
+
+The same things, said the Laravel way:
+
+| yrby-rails | yrby-laravel |
+|---|---|
+| `include Y::Collaborative` | `impl Collaborative for Post {}` |
+| `has_collaborative_document :body, encrypted: true` | `DocumentOptions::new("body").encrypted()` in the model's `DOCUMENTS` |
+| A signed grant in the page, checked by the channel's `authorized?` | No grant. `route.document(...)` checks the session and the policy on every change |
+| `post.collaborative_document(:body).edit { \|doc\| ... }` | `yrby.edit(&post, "body", \|doc\| ...)` |
+| `.y_doc`, `.load_state`, `.append(update)` | `yrby.y_doc_for`, `yrby.state_for`, `yrby.append` |
+| `.key` | `Yrby::key_for(&post, "body")` |
+| `has_collaborative_document :body, channel: "..."` | Not here: write the route and channel yourself (step 5) |
+| Any record key, through GlobalID | Integer keys only |
 
 ### Try the demo
 
@@ -362,6 +440,9 @@ Sign in as `ada@example.com` in one browser and `grace@example.com` in
 another (the password is `password`), and open "Team notes" in both.
 `mallory@example.com` is on another team and gets a 403 for that post.
 
+"Add a note from the server" makes the app itself write a paragraph into the
+post, with `yrby.edit`. It appears in every open editor.
+
 To see the check on every change, move Grace to the other team while her
 page is open (`UPDATE users SET team_id = 2 WHERE email = 'grace@example.com'`).
 Her next keystroke is refused and her page says so.
@@ -372,6 +453,7 @@ Her next keystroke is refused and her page says so.
   Playwright):
   - a guest is sent to the login page, and lands on the post after signing in;
   - two people see each other's typing, carets and names;
+  - a change the server makes with `yrby.edit` appears in both editors;
   - a reload brings the document back from the database;
   - someone taken off the team mid-session has their next keystroke refused,
     their page says so, and nobody else receives it;
@@ -383,7 +465,11 @@ Her next keystroke is refused and her page says so.
   CSRF token, and not someone who has just left the team. It also checks
   that a document is bound to its post, and that the app's polymorphic
   relationship finds it.
-- **Both** run in CI on SQLite and Postgres, using the built binary's
+- **The Rust tests** (`cargo test`) cover the package on its own, on all four
+  databases: what `route.document` and `channel.document` answer a guest,
+  someone the policy refuses and someone it allows; server edits; one model
+  encrypted beside one that isn't; compaction; and the storage rules.
+- **Both end-to-end tests** run in CI on SQLite and Postgres, using the built binary's
   `migrate`, `db:seed` and `reverb:start` commands (not the `laravel` CLI).
   The Node test also runs on MySQL and MariaDB.
 - **Sessions are kept in the database** in these runs, as in the demo's

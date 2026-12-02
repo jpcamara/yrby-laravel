@@ -1,6 +1,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use laravel::broadcast;
+use laravel::db::{self, col};
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
@@ -460,4 +461,174 @@ async fn deleting_a_document_removes_its_changes(app: Application) {
         "other documents stay"
     );
     assert_eq!(tail_rows().await, 1);
+}
+
+// --- encryption at rest --------------------------------------------------------
+
+const ENCRYPTED: &[u8] = b"\0\0YL1";
+
+/// Successive edits by one client, each as a raw Yjs update.
+fn updates(parts: &[&str]) -> Vec<Vec<u8>> {
+    let doc = Doc::new();
+    let body = doc.get_or_insert_text("body");
+    parts
+        .iter()
+        .map(|part| {
+            let mut txn = doc.transact_mut();
+            let len = body.len(&txn);
+            body.insert(&mut txn, len, part);
+            txn.encode_update_v1()
+        })
+        .collect()
+}
+
+fn text_of(update: &[u8]) -> String {
+    let doc = Doc::new();
+    let body = doc.get_or_insert_text("body");
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(update).unwrap())
+        .unwrap();
+    body.get_string(&doc.transact())
+}
+
+/// Every snapshot and update as it sits in the database.
+async fn stored_values() -> Vec<Vec<u8>> {
+    let mut values: Vec<Vec<u8>> = db::table("y_documents")
+        .filter(col("state").is_not_null())
+        .pluck("state")
+        .await
+        .unwrap();
+    values.extend(
+        db::table("y_document_updates")
+            .pluck::<Vec<u8>>("payload")
+            .await
+            .unwrap(),
+    );
+    values
+}
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+async fn document_id(key: &str) -> i64 {
+    db::table("y_documents")
+        .filter(col("key").eq(key))
+        .value::<i64>("id")
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn create_encrypting() -> Application {
+    configure()
+        .with_envs([("YRBY_ENCRYPT", "true"), ("YRBY_COMPACT_EVERY", "4")])
+        .create()
+}
+
+#[laravel::test(app = create_encrypting)]
+async fn documents_are_encrypted_at_rest(app: Application) {
+    for (id, update) in edits(&["launch ", "codes: ", "swordfish", " and ", "more"])
+        .iter()
+        .enumerate()
+    {
+        send(&app, update, id as i64).await;
+    }
+    // Four changes compacted into the snapshot; the fifth is the tail.
+    let stored = stored_values().await;
+    assert_eq!(stored.len(), 2);
+    for value in &stored {
+        assert!(value.starts_with(ENCRYPTED), "marked as encrypted");
+        assert!(
+            !contains(value, "swordfish") && !contains(value, "more"),
+            "nothing readable"
+        );
+    }
+    // Sync still works: the handshake reads the plain state vector, then
+    // decrypts what the client is missing.
+    assert_eq!(loaded(&app).await, "launch codes: swordfish and more");
+}
+
+#[laravel::test(app = create)]
+async fn turning_encryption_on_keeps_existing_documents_readable(_app: Application) {
+    let plain = DatabaseStore::default().compact_every(100);
+    let encrypted = DatabaseStore::default().compact_every(100).encrypt(true);
+    let changes = updates(&["plain ", "then ", "secret"]);
+
+    plain.append("doc", &changes[0]).await.unwrap();
+    plain.append("doc", &changes[1]).await.unwrap();
+    assert!(
+        stored_values()
+            .await
+            .iter()
+            .any(|value| contains(value, "plain")),
+        "plain rows are readable"
+    );
+
+    encrypted.append("doc", &changes[2]).await.unwrap();
+    assert!(
+        !stored_values()
+            .await
+            .iter()
+            .any(|value| contains(value, "secret"))
+    );
+    // Reading doesn't depend on the setting: an encrypted value says so itself.
+    for store in [&plain, &encrypted] {
+        assert_eq!(
+            text_of(&store.load("doc").await.unwrap().unwrap()),
+            "plain then secret"
+        );
+    }
+
+    // Compaction folds the plain and encrypted rows into an encrypted snapshot.
+    encrypted.compact(document_id("doc").await).await.unwrap();
+    let stored = stored_values().await;
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].starts_with(ENCRYPTED));
+    assert!(!contains(&stored[0], "plain") && !contains(&stored[0], "secret"));
+    assert_eq!(
+        text_of(&plain.load("doc").await.unwrap().unwrap()),
+        "plain then secret"
+    );
+}
+
+#[laravel::test(app = create)]
+async fn a_value_encrypted_for_another_document_is_refused(_app: Application) {
+    let store = DatabaseStore::default().encrypt(true);
+    store.append("a", &updates(&["for a"])[0]).await.unwrap();
+    store.append("b", &updates(&["for b"])[0]).await.unwrap();
+
+    // Someone with database access copies a's row over b's.
+    let (a, b) = (document_id("a").await, document_id("b").await);
+    let stolen: Vec<u8> = db::table("y_document_updates")
+        .filter(col("document_id").eq(a))
+        .value("payload")
+        .await
+        .unwrap()
+        .unwrap();
+    db::table("y_document_updates")
+        .filter(col("document_id").eq(b))
+        .update(db::values! { payload: stolen })
+        .await
+        .unwrap();
+
+    assert!(store.load("b").await.is_err());
+    assert_eq!(text_of(&store.load("a").await.unwrap().unwrap()), "for a");
+}
+
+#[laravel::test(app = create)]
+async fn an_encrypted_value_is_about_two_and_a_half_times_its_size(_app: Application) {
+    let store = DatabaseStore::default().encrypt(true);
+    let change = &updates(&[&"lorem ipsum ".repeat(4_000)])[0]; // about 48 KB
+    store.append("doc", change).await.unwrap();
+    let stored = &stored_values().await[0];
+    let ratio = stored.len() as f64 / change.len() as f64;
+    eprintln!(
+        "encrypted size: {} -> {} bytes ({ratio:.2}x)",
+        change.len(),
+        stored.len()
+    );
+    assert!((2.0..3.0).contains(&ratio), "{ratio}");
 }

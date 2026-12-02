@@ -4,7 +4,10 @@
 //! Every query goes through Laravel's query builder, which writes the SQL for
 //! whichever database the app uses (PostgreSQL, MySQL, MariaDB or SQLite).
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use laravel::db::{self, col, values};
+use laravel::{crypt, task};
 use yrby_core::compaction::{self, Compaction};
 use yrby_core::store::{DocumentStore, StoreError};
 
@@ -34,17 +37,57 @@ const UPDATES: &str = "y_document_updates";
 /// is merged in, gap and all, and heals when the missing update arrives (see
 /// [`yrby_core::compaction`]). The handshake is answered from the stored rows
 /// and the snapshot's stored state vector, without building the document.
+///
+/// With [`encrypt`](Self::encrypt), updates and snapshots are encrypted at
+/// rest with Laravel's encrypter, so with `APP_KEY`, and readable after a key
+/// rotation through `APP_PREVIOUS_KEYS`. Reading never depends on the
+/// setting: an encrypted value says so itself, so turning encryption on (or
+/// off) leaves existing documents readable. The state vector stays plain. It
+/// holds client ids and counters, no content.
 #[derive(Clone)]
 pub struct DatabaseStore {
     compact_every: i64,
+    encrypt: bool,
 }
 
 impl Default for DatabaseStore {
     fn default() -> Self {
         Self {
             compact_every: DEFAULT_COMPACT_EVERY,
+            encrypt: false,
         }
     }
+}
+
+/// What an encrypted value starts with. A Yjs update that begins `00 00` is
+/// the empty update and ends there, so no stored update can start this way.
+const ENCRYPTED: &[u8] = b"\0\0YL1";
+
+/// Encrypt `bytes` for the document `key`. Laravel's encrypter works on
+/// strings, so the bytes go in as base64, after the key they belong to.
+fn seal(key: &str, bytes: &[u8]) -> laravel::Result<Vec<u8>> {
+    let sealed = crypt::encrypt_string(&format!("{key}\n{}", STANDARD.encode(bytes)))?;
+    Ok([ENCRYPTED, sealed.as_bytes()].concat())
+}
+
+/// A stored value as plain bytes: decrypted if it was encrypted. A value
+/// encrypted for another document is refused, so rows can't be swapped
+/// between documents.
+fn open(key: &str, stored: Vec<u8>) -> laravel::Result<Vec<u8>> {
+    let Some(sealed) = stored.strip_prefix(ENCRYPTED) else {
+        return Ok(stored);
+    };
+    let text = crypt::decrypt_string(std::str::from_utf8(sealed).map_err(plain)?)?;
+    match text.split_once('\n') {
+        Some((owner, bytes)) if owner == key => STANDARD.decode(bytes).map_err(plain),
+        _ => Err(laravel::Error::msg(format!(
+            "yrby-laravel: a stored value for {key:?} was encrypted for another document"
+        ))),
+    }
+}
+
+fn open_all(key: &str, stored: Vec<Vec<u8>>) -> laravel::Result<Vec<Vec<u8>>> {
+    stored.into_iter().map(|value| open(key, value)).collect()
 }
 
 fn error(error: laravel::Error) -> StoreError {
@@ -58,6 +101,12 @@ fn plain(error: impl std::fmt::Display) -> laravel::Error {
 impl DatabaseStore {
     pub fn compact_every(mut self, rows: i64) -> Self {
         self.compact_every = rows.max(1);
+        self
+    }
+
+    /// Encrypt what this store writes from now on.
+    pub fn encrypt(mut self, encrypt: bool) -> Self {
+        self.encrypt = encrypt;
         self
     }
 
@@ -209,11 +258,11 @@ impl DatabaseStore {
             // row locks; its single writer serializes the transactions instead.
             // The id comes back with the snapshot so that a missing row and
             // a row with no snapshot yet stay apart.
-            let Some((_, state)) = db::table(DOCUMENTS)
+            let Some((key, state)) = db::table(DOCUMENTS)
                 .filter(col("id").eq(document_id))
                 .lock_for_update()
-                .select(["id", "state"])
-                .first::<(i64, Option<Vec<u8>>)>()
+                .select(["key", "state"])
+                .first::<(String, Option<Vec<u8>>)>()
                 .await?
             else {
                 return Ok(());
@@ -227,14 +276,28 @@ impl DatabaseStore {
             if rows.is_empty() {
                 return Ok(());
             }
+            let encrypt = self.encrypt;
+            // Decrypting, merging and encrypting are CPU work, so they run on
+            // the blocking pool. Laravel's spawn_blocking carries the app
+            // with it, which the encrypter needs.
             let Compaction {
                 state,
                 state_vector,
                 delete,
-            } = tokio::task::spawn_blocking(move || compaction::compact(state.as_deref(), &rows))
-                .await
-                .map_err(plain)?
-                .map_err(plain)?;
+            } = task::spawn_blocking(move || {
+                let state = state.map(|state| open(&key, state)).transpose()?;
+                let rows = rows
+                    .into_iter()
+                    .map(|(id, payload)| Ok((id, open(&key, payload)?)))
+                    .collect::<laravel::Result<Vec<_>>>()?;
+                let mut compacted = compaction::compact(state.as_deref(), &rows).map_err(plain)?;
+                if encrypt {
+                    compacted.state = seal(&key, &compacted.state)?;
+                }
+                Ok::<_, laravel::Error>(compacted)
+            })
+            .await
+            .map_err(plain)??;
 
             let now = laravel::now();
             db::table(DOCUMENTS)
@@ -260,15 +323,30 @@ impl DocumentStore for DatabaseStore {
         };
         let tail = Self::tail(id).await?;
         let state = Self::snapshot(id).await?;
-        Ok(
-            tokio::task::spawn_blocking(move || compaction::merged_state(state.as_deref(), &tail))
-                .await??,
-        )
+        let key = key.to_string();
+        task::spawn_blocking(move || {
+            let state = state.map(|state| open(&key, state)).transpose()?;
+            let tail = open_all(&key, tail)?;
+            compaction::merged_state(state.as_deref(), &tail).map_err(plain)
+        })
+        .await
+        .map_err(plain)
+        .and_then(|merged| merged)
+        .map_err(error)
     }
 
     async fn append(&self, key: &str, update: &[u8]) -> Result<(), StoreError> {
         let id = Self::document_id_or_create(key).await?;
-        let payload = update.to_vec();
+        let payload = if self.encrypt {
+            let (key, update) = (key.to_string(), update.to_vec());
+            task::spawn_blocking(move || seal(&key, &update))
+                .await
+                .map_err(plain)
+                .and_then(|sealed| sealed)
+                .map_err(error)?
+        } else {
+            update.to_vec()
+        };
         let now = laravel::now();
         db::table(UPDATES)
             .insert(values! { document_id: id, payload: payload, created_at: now })
@@ -303,20 +381,28 @@ impl DocumentStore for DatabaseStore {
             .await
             .map_err(error)?
             .flatten();
-        // Without a stored state vector, read it from the snapshot's bytes.
-        let state_vector = match stored {
-            Some(sv) => Some(sv),
-            None => Self::snapshot(id)
-                .await?
-                .map(|state| yrby_core::protocol::state_vector_of(&state))
-                .transpose()?,
+        // Without a stored state vector, it is read from the snapshot's bytes.
+        let snapshot = match stored {
+            Some(_) => None,
+            None => Self::snapshot(id).await?,
         };
-        Ok(Some(
-            tokio::task::spawn_blocking(move || {
-                compaction::sync_state(state_vector.as_deref(), &tail)
-            })
-            .await??,
-        ))
+        let key = key.to_string();
+        task::spawn_blocking(move || {
+            let state_vector = match (stored, snapshot) {
+                (Some(state_vector), _) => Some(state_vector),
+                (None, Some(snapshot)) => Some(
+                    yrby_core::protocol::state_vector_of(&open(&key, snapshot)?).map_err(plain)?,
+                ),
+                (None, None) => None,
+            };
+            let tail = open_all(&key, tail)?;
+            compaction::sync_state(state_vector.as_deref(), &tail).map_err(plain)
+        })
+        .await
+        .map_err(plain)
+        .and_then(|state| state)
+        .map(Some)
+        .map_err(error)
     }
 
     async fn sync_diff(
@@ -328,12 +414,16 @@ impl DocumentStore for DatabaseStore {
             Some(id) => (Self::tail(id).await?, Self::snapshot(id).await?),
             None => (Vec::new(), None),
         };
-        let state_vector = state_vector.to_vec();
-        Ok(Some(
-            tokio::task::spawn_blocking(move || {
-                compaction::sync_diff(state.as_deref(), &tail, &state_vector)
-            })
-            .await??,
-        ))
+        let (key, state_vector) = (key.to_string(), state_vector.to_vec());
+        task::spawn_blocking(move || {
+            let state = state.map(|state| open(&key, state)).transpose()?;
+            let tail = open_all(&key, tail)?;
+            compaction::sync_diff(state.as_deref(), &tail, &state_vector).map_err(plain)
+        })
+        .await
+        .map_err(plain)
+        .and_then(|parts| parts)
+        .map(Some)
+        .map_err(error)
     }
 }

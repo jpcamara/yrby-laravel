@@ -59,6 +59,9 @@ pub struct YrbyConfig {
     /// its snapshot.
     #[env("YRBY_COMPACT_EVERY", default = 64)]
     pub compact_every: i64,
+    /// Encrypt documents at rest with Laravel's encrypter (`APP_KEY`).
+    #[env("YRBY_ENCRYPT", default = false)]
+    pub encrypt: bool,
 }
 
 /// Adds yrby's routes, its migration, and the services they use.
@@ -75,8 +78,11 @@ impl ServiceProvider for YrbyServiceProvider {
             if config.secret.is_empty() {
                 return Err(laravel::Error::msg("yrby-laravel: set YRBY_SECRET"));
             }
-            Ok(Yrby::new(&config.secret)
-                .store(DatabaseStore::default().compact_every(config.compact_every)))
+            Ok(Yrby::new(&config.secret).store(
+                DatabaseStore::default()
+                    .compact_every(config.compact_every)
+                    .encrypt(config.encrypt),
+            ))
         });
         app.routing().api(|route| {
             route.post("/yrby/open", open);

@@ -253,8 +253,29 @@ model over `y_documents`.
 |---|---|---|---|
 | `YRBY_SECRET` | `.env` | none, required | Signs grants and derives channel names. Without it the app boots with a warning and yrby's routes fail. |
 | `YRBY_COMPACT_EVERY` | `.env` | `64` | How many changes a document collects before they're merged into its snapshot. |
+| `YRBY_ENCRYPT` | `.env` | `false` | Encrypt documents at rest. See below. |
 | `endpoint` | `createLaravelConsumer` | `/api/yrby` | Where the two routes live, if your API has a different prefix or host. |
 | `headers` | `createLaravelConsumer` | none | Extra headers on those requests. |
+
+### Encryption at rest
+
+Set `YRBY_ENCRYPT=true` and yrby encrypts every update and snapshot it
+writes, with Laravel's own encrypter. That means your `APP_KEY` and
+`APP_CIPHER`, and after a key rotation, the old keys in `APP_PREVIOUS_KEYS`
+still read what they wrote.
+
+- **Turning it on or off is safe.** An encrypted value is marked as such, so
+  existing documents stay readable either way. A document's next compaction
+  rewrites its snapshot under the current setting and key.
+- **A value is tied to its document.** A row copied onto another document
+  fails to decrypt.
+- **The state vector stays plain.** It holds client ids and counters, no
+  content, and it's what lets a join start without decrypting anything.
+- **It costs space.** Laravel's encrypter works on strings, so an encrypted
+  value is about 2.4 times the size of the plain one (measured on a 48 KB
+  update).
+- **Presence isn't stored at all,** and changes still cross Reverb as they
+  did before. This protects the database, not the wire; use TLS for that.
 
 ### Try the demo
 
@@ -324,12 +345,12 @@ npm run e2e                    # Node clients against examples/demo, on SQLite
 npm run e2e:browser            # real browser pages (npx playwright install chromium)
 E2E_DB=postgres npm run e2e    # either one on Postgres at PG_URL
 E2E_DB=mysql npm run e2e       # or on MySQL at MYSQL_URL (E2E_DB=mariadb for MariaDB)
+ENCRYPT=1 npm run e2e          # with documents encrypted at rest
 LATENCY=1 npm run e2e          # also time keystrokes between two clients
 ```
 
 ## Not done yet
 
-- Encryption at rest.
 - Cutting someone off at once. Access is checked when a grant is issued and
   when someone joins the channel. A person who loses access keeps receiving
   changes until their socket reconnects, and can keep sending them until

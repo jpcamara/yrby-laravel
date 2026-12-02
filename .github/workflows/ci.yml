@@ -123,6 +123,13 @@ jobs:
         env:
           E2E_DB: mariadb
           MYSQL_URL: mysql://root:yrby@127.0.0.1:3307
+      - name: e2e (Postgres, encrypted at rest)
+        working-directory: js
+        run: npm run e2e
+        env:
+          E2E_DB: postgres
+          PG_URL: postgres://yrby:yrby@127.0.0.1:5432
+          ENCRYPT: "1"
       - name: browser e2e (SQLite)
         working-directory: js
         run: npm run e2e:browser

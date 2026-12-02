@@ -4781,10 +4781,10 @@ name = "yrby-laravel"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "laravel-rust",
  "serde",
  "serde_json",
- "tokio",
  "tracing",
  "yrby-core",
 ]

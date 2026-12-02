@@ -31,11 +31,10 @@ yrby-core = { git = "https://github.com/jpcamara/yrby", branch = "feat/rust-anyc
 async-trait = "0.1.92"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt"] }
+base64 = "0.23"
 tracing = "0.1"
 
 [dev-dependencies]
 laravel-rust = { version = "0.1.4", default-features = false, features = ["database-sqlite", "database-postgres", "database-mysql"] }
-base64 = "0.23"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 yrs = { version = "0.28.1", features = ["sync"] }

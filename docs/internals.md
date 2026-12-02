@@ -185,11 +185,11 @@ the one it depends on is kept, and heals when the missing one arrives.
 // src/store.rs, inside db::transaction(async |_| { ... })
 // Lock the document's row. SQLite has no row locks; its single writer
 // serializes the transactions instead.
-let Some((_, state)) = db::table(DOCUMENTS)
+let Some((key, state)) = db::table(DOCUMENTS)
     .filter(col("id").eq(document_id))
     .lock_for_update()
-    .select(["id", "state"])
-    .first::<(i64, Option<Vec<u8>>)>()
+    .select(["key", "state"])
+    .first::<(String, Option<Vec<u8>>)>()
     .await?
 else {
     return Ok(());
@@ -201,12 +201,12 @@ let rows: Vec<(i64, Vec<u8>)> = db::table(UPDATES)
     .get()
     .await?;
 
-// The merge is CPU work, so it runs on Tokio's blocking pool.
+// Decrypting, merging and encrypting are CPU work, so they run on the
+// blocking pool (trimmed: the decrypt and encrypt steps are shown below).
 let Compaction { state, state_vector, delete } =
-    tokio::task::spawn_blocking(move || compaction::compact(state.as_deref(), &rows))
+    task::spawn_blocking(move || compaction::compact(state.as_deref(), &rows))
         .await
-        .map_err(plain)?
-        .map_err(plain)?;
+        .map_err(plain)??;
 
 db::table(DOCUMENTS)
     .filter(col("id").eq(document_id))
@@ -220,6 +220,38 @@ db::table(UPDATES)
 
 On MySQL and MariaDB the migration widens the binary columns, because the
 schema builder's `binary` is a 64 KB `blob` there.
+
+With `YRBY_ENCRYPT=true`, the store encrypts each update and snapshot before
+writing it and decrypts on the way back, inside the same blocking tasks as
+the merges. It uses `laravel::crypt`, which only handles strings, so the
+bytes go in as base64 after the document's key, and the result is stored
+behind a five-byte marker:
+
+```rust
+// src/store.rs
+/// What an encrypted value starts with. A Yjs update that begins `00 00` is
+/// the empty update and ends there, so no stored update can start this way.
+const ENCRYPTED: &[u8] = b"\0\0YL1";
+
+fn seal(key: &str, bytes: &[u8]) -> laravel::Result<Vec<u8>> {
+    let sealed = crypt::encrypt_string(&format!("{key}\n{}", STANDARD.encode(bytes)))?;
+    Ok([ENCRYPTED, sealed.as_bytes()].concat())
+}
+
+fn open(key: &str, stored: Vec<u8>) -> laravel::Result<Vec<u8>> {
+    let Some(sealed) = stored.strip_prefix(ENCRYPTED) else {
+        return Ok(stored); // written before encryption was on
+    };
+    let text = crypt::decrypt_string(std::str::from_utf8(sealed).map_err(plain)?)?;
+    match text.split_once('\n') {
+        Some((owner, bytes)) if owner == key => STANDARD.decode(bytes).map_err(plain),
+        _ => Err(/* encrypted for another document */),
+    }
+}
+```
+
+The blocking tasks are `laravel::task::spawn_blocking`, not Tokio's, because
+Laravel's carries the application with it and the encrypter needs that.
 
 ## 6. The relay broadcasts through Reverb, to everyone but the sender
 
@@ -271,13 +303,17 @@ async fn sync_diff(&self, key: &str, state_vector: &[u8])
         Some(id) => (Self::tail(id).await?, Self::snapshot(id).await?),
         None => (Vec::new(), None),
     };
-    let state_vector = state_vector.to_vec();
-    Ok(Some(
-        tokio::task::spawn_blocking(move || {
-            compaction::sync_diff(state.as_deref(), &tail, &state_vector)
-        })
-        .await??,
-    ))
+    let (key, state_vector) = (key.to_string(), state_vector.to_vec());
+    task::spawn_blocking(move || {
+        let state = state.map(|state| open(&key, state)).transpose()?;
+        let tail = open_all(&key, tail)?;
+        compaction::sync_diff(state.as_deref(), &tail, &state_vector).map_err(plain)
+    })
+    .await
+    .map_err(plain)
+    .and_then(|parts| parts)
+    .map(Some)
+    .map_err(error)
 }
 ```
 

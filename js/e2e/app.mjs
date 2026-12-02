@@ -89,7 +89,9 @@ function mysqlRows(query) {
 export const sql = (query) => {
   if (MYSQL) return mysqlRows(query);
   if (BACKEND === "postgres") return JSON.parse(psql(DATABASE, `SELECT coalesce(json_agg(t), '[]') FROM (${query}) t`));
-  const out = execFileSync("sqlite3", ["-json", SQLITE, query], { encoding: "utf8" }).trim();
+  // The app writes to the same file on every request (its sessions live
+  // there too), so wait for the lock, as `exec` does.
+  const out = execFileSync("sqlite3", ["-json", "-cmd", ".timeout 5000", SQLITE, query], { encoding: "utf8" }).trim();
   return out ? JSON.parse(out) : [];
 };
 /** Run a statement that changes the app's database. */

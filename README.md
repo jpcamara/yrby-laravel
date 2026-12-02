@@ -34,13 +34,21 @@ yrby-laravel = { git = "https://github.com/jpcamara/yrby-laravel" }
 ```sh
 # .env
 YRBY_SECRET=           # any long random string; signs grants and names channels
+
+# Reverb's own settings, the same ones any Laravel broadcasting needs.
 BROADCAST_CONNECTION=reverb
-REVERB_APP_ID=1
-REVERB_APP_KEY=my-app-key
-REVERB_APP_SECRET=my-app-secret
+REVERB_APP_ID=1                   # names your app to Reverb
+REVERB_APP_KEY=my-app-key         # public: browsers connect with it
+REVERB_APP_SECRET=my-app-secret   # private: your app signs its broadcasts with it
 REVERB_HOST=localhost
 REVERB_PORT=8080
 ```
+
+Only `YRBY_SECRET` is yrby's. The three `REVERB_APP_*` values belong to
+Reverb, which speaks the Pusher protocol and identifies each app by an id, a
+public key and a secret. For local development any values work, as long as
+the app and `reverb:start` read the same ones. `reverb:start` won't run
+without all three.
 
 ### 3. Register the provider and the channel
 
@@ -260,8 +268,9 @@ relays them through Reverb:
 - `POST /api/yrby/message` stores a change, broadcasts it to everyone except
   the tab that sent it, and answers with an acknowledgment.
 
-Documents live in two tables, `y_documents` and `y_document_updates`, with
-the same schema as yrby's Rails engine.
+Documents live in two tables, `y_documents` and `y_document_updates`, laid
+out like the ones in yrby's Rails engine, without its columns that tie a
+document to a record.
 
 [docs/internals.md](docs/internals.md) walks through the Rust code: the
 provider, the engine's store-relay-ack order, compaction, and the Reverb

@@ -1,6 +1,7 @@
 use laravel::db::AnyTransaction;
 
-// yrby-rails' schema, so a document moves between frameworks unchanged.
+// yrby-rails' two tables, without the columns that tie a document to a
+// record (record_type, record_id, name), which this crate doesn't use yet.
 pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("y_documents", |table| {

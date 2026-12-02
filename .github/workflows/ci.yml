@@ -47,7 +47,11 @@ jobs:
       - run: cargo clippy --features sqlite --all-targets -- -D warnings
       - run: cargo clippy --features postgres --all-targets -- -D warnings
       - run: cargo clippy --features mysql --all-targets -- -D warnings
-      - run: cargo test --features sqlite
+      # One at a time on SQLite. On a fresh checkout every test builds its
+      # copy of the database at once, in one file, and they can time out
+      # waiting for each other's lock. Postgres and MySQL give each test its
+      # own database, so they stay parallel.
+      - run: cargo test --features sqlite -- --test-threads=1
       - run: cargo test --features postgres
         env:
           YRBY_TEST_DATABASE_URL: postgres://yrby:yrby@127.0.0.1:5432/yrby_laravel_test

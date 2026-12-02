@@ -1,13 +1,13 @@
-//! yrby's collaborative documents for [Laravel Rust](https://laravel.com/rust).
+//! Collaborative Yjs documents for [Laravel Rust](https://laravel.com/rust).
 //!
 //! Reverb speaks the Pusher protocol, where the server never sees what a client
 //! sends over its socket. So a client sends its changes over HTTP, and the
 //! server relays them to everyone else through Reverb:
 //!
-//! - `POST /api/yrby/open` with `{grant, name}` checks the grant and answers
+//! - `POST /api/yjs/open` with `{grant, name}` checks the grant and answers
 //!   `{channel, handshake}`: the private channel to listen on, and the
 //!   server's SyncStep1.
-//! - `POST /api/yrby/message` with `{grant, name, data}` handles one yrby
+//! - `POST /api/yjs/message` with `{grant, name, data}` handles one sync
 //!   message (`data` is `{update, id}`). It stores a change, broadcasts it to
 //!   the channel as an `update` event, leaving out the socket named in
 //!   `X-Socket-ID`, and answers the messages for the sender: a sync reply or
@@ -16,11 +16,11 @@
 //! Every request carries the grant, so the routes keep no session and any
 //! process can serve any document.
 //!
-//! Register [`YrbyServiceProvider`] in `src/app.rs`, and authorize the channel
+//! Register [`YjsServiceProvider`] in `src/app.rs`, and authorize the channel
 //! in `src/routes/channels.rs` with [`authorize_channel`]:
 //!
 //! ```ignore
-//! channel.private("yrby.{token}", laravel_yrby::authorize_channel);
+//! channel.private("yjs.{token}", y_laravel::authorize_channel);
 //! ```
 
 mod store;
@@ -46,55 +46,55 @@ pub use store::DatabaseStore;
 pub const UPDATE_EVENT: &str = "update";
 
 #[derive(Debug, Clone, Section)]
-pub struct YrbyConfig {
+pub struct YjsConfig {
     /// Signs and checks document grants, and derives channel names.
-    #[env("YRBY_SECRET", default = "")]
+    #[env("YJS_SECRET", default = "")]
     pub secret: String,
     /// How many clean changes a document collects before they are folded
     /// into its snapshot.
-    #[env("YRBY_COMPACT_EVERY", default = 64)]
+    #[env("YJS_COMPACT_EVERY", default = 64)]
     pub compact_every: i64,
 }
 
-/// Adds yrby's routes, its migration, and the services they use.
-pub struct YrbyServiceProvider;
+/// Adds the package's routes, its migration, and the services they use.
+pub struct YjsServiceProvider;
 
-impl ServiceProvider for YrbyServiceProvider {
+impl ServiceProvider for YjsServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
     }
 
     fn register(&self, app: &mut Registrar) {
         app.singleton(async |app| {
-            let config = app.config().section::<YrbyConfig>();
-            Ok(Yrby::new(&config.secret)
+            let config = app.config().section::<YjsConfig>();
+            Ok(Yjs::new(&config.secret)
                 .store(DatabaseStore::default().compact_every(config.compact_every)))
         });
         app.routing().api(|route| {
-            route.post("/yrby/open", open);
-            route.post("/yrby/message", message);
+            route.post("/yjs/open", open);
+            route.post("/yjs/message", message);
         });
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
     }
 
     async fn boot(&self, app: &laravel::container::Container) -> laravel::Result<()> {
-        if app.config().section::<YrbyConfig>().secret.is_empty() {
-            return Err(laravel::Error::msg("laravel-yrby: set YRBY_SECRET"));
+        if app.config().section::<YjsConfig>().secret.is_empty() {
+            return Err(laravel::Error::msg("y-laravel: set YJS_SECRET"));
         }
         Ok(())
     }
 }
 
-/// The grant signer and channel naming, from `YRBY_SECRET`.
+/// The grant signer and channel naming, from `YJS_SECRET`.
 #[derive(Clone)]
-pub struct Yrby {
+pub struct Yjs {
     signer: GrantSigner,
     secret: Arc<Vec<u8>>,
     store: Arc<DatabaseStore>,
 }
 
-impl Yrby {
+impl Yjs {
     pub fn new(secret: &str) -> Self {
         Self {
             signer: GrantSigner::new(secret),
@@ -119,16 +119,16 @@ impl Yrby {
     /// a client the server opened the document for learns it.
     pub fn channel(&self, key: &str) -> String {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret).expect("any key length");
-        mac.update(b"yrby-channel:");
+        mac.update(b"yjs-channel:");
         mac.update(key.as_bytes());
-        format!("yrby.{}", hex::encode(&mac.finalize().into_bytes()[..16]))
+        format!("yjs.{}", hex::encode(&mac.finalize().into_bytes()[..16]))
     }
 
     fn engine(&self, socket: Option<String>) -> DocumentEngine {
         DocumentEngine::new(
             self.store.clone(),
             Arc::new(ReverbRelay {
-                yrby: self.clone(),
+                yjs: self.clone(),
                 socket,
             }),
             Arc::new(self.signer.clone()),
@@ -144,7 +144,7 @@ pub async fn authorize_channel() -> bool {
 
 /// Sends a change to every subscriber except the socket that made it.
 struct ReverbRelay {
-    yrby: Yrby,
+    yjs: Yjs,
     socket: Option<String>,
 }
 
@@ -163,7 +163,7 @@ impl ReverbRelay {
 #[async_trait]
 impl Relay for ReverbRelay {
     async fn relay(&self, key: &str, message: String) -> Result<(), EngineError> {
-        let channel = self.yrby.channel(key);
+        let channel = self.yjs.channel(key);
         let payload: Value = serde_json::from_str(&message)?;
         let Some(encoded) = payload
             .get("update")
@@ -218,30 +218,30 @@ fn parse_body<T: serde::de::DeserializeOwned>(request: &Request) -> laravel::Res
     serde_json::from_slice(body).ok().or_abort(400)
 }
 
-/// `POST /api/yrby/open`: `{channel, handshake}`, or `403` for a bad grant.
-pub async fn open(yrby: Inject<Yrby>, request: Request) -> laravel::Result<Json<Value>> {
+/// `POST /api/yjs/open`: `{channel, handshake}`, or `403` for a bad grant.
+pub async fn open(yjs: Inject<Yjs>, request: Request) -> laravel::Result<Json<Value>> {
     let body: OpenRequest = parse_body(&request)?;
-    let engine = yrby.engine(None);
+    let engine = yjs.engine(None);
     let opened = engine
         .open(&Identity::default(), &body.grant, &body.name)
         .await
         .map_err(|error| laravel::Error::msg(error.to_string()))?
         .or_abort(403)?;
     Ok(Json(json!({
-        "channel": yrby.channel(&opened.key),
+        "channel": yjs.channel(&opened.key),
         "handshake": opened.handshake,
     })))
 }
 
-/// `POST /api/yrby/message`: the replies for the sender, as a JSON array.
-pub async fn message(yrby: Inject<Yrby>, request: Request) -> laravel::Result<Json<Value>> {
+/// `POST /api/yjs/message`: the replies for the sender, as a JSON array.
+pub async fn message(yjs: Inject<Yjs>, request: Request) -> laravel::Result<Json<Value>> {
     let socket = request
         .header("x-socket-id")
         .filter(|socket| !socket.is_empty())
         .map(str::to_string);
     let body: MessageRequest = parse_body(&request)?;
-    let key = yrby.signer.verify(&body.grant, &body.name).or_abort(403)?;
-    let replies = yrby
+    let key = yjs.signer.verify(&body.grant, &body.name).or_abort(403)?;
+    let replies = yjs
         .engine(socket)
         .receive(&key, &body.data)
         .await

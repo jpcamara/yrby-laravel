@@ -2482,24 +2482,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "laravel-yrby"
-version = "0.0.1"
-dependencies = [
- "async-trait",
- "base64 0.23.1",
- "hex",
- "hmac 0.12.1",
- "laravel-rust",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
- "yrby-core",
- "yrs",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4663,6 +4645,24 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "y-laravel"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "hex",
+ "hmac 0.12.1",
+ "laravel-rust",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "yrby-core",
+ "yrs",
+]
 
 [[package]]
 name = "yoke"

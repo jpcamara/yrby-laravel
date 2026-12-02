@@ -3,8 +3,8 @@ use base64::engine::general_purpose::STANDARD;
 use laravel::broadcast;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
-use laravel_yrby::{Yrby, YrbyServiceProvider};
 use serde_json::{Value, json};
+use y_laravel::{Yjs, YjsServiceProvider};
 use yrs::sync::{Message, SyncMessage};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -12,9 +12,9 @@ use yrs::{Doc, GetString, StateVector, Text, Transact, Update};
 
 const SECRET: &str = "test-secret-at-least-32-bytes-long!!";
 
-/// SQLite, or the Postgres server in `YRBY_TEST_POSTGRES_URL`.
+/// SQLite, or the Postgres server in `Y_LARAVEL_TEST_POSTGRES_URL`.
 fn database() -> [(&'static str, &'static str); 2] {
-    match std::env::var("YRBY_TEST_POSTGRES_URL") {
+    match std::env::var("Y_LARAVEL_TEST_POSTGRES_URL") {
         Ok(url) => [("DB_CONNECTION", "postgres"), ("DATABASE_URL", url.leak())],
         Err(_) => [
             ("DB_CONNECTION", "sqlite"),
@@ -27,13 +27,13 @@ fn configure() -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
-            ("YRBY_SECRET", SECRET),
+            ("YJS_SECRET", SECRET),
             ("QUEUE_CONNECTION", "sync"),
             ("BROADCAST_CONNECTION", "discard"),
         ])
         .with_envs(database())
         .with_providers(|providers| {
-            providers.add(YrbyServiceProvider);
+            providers.add(YjsServiceProvider);
         })
         .refresh_database()
 }
@@ -44,12 +44,10 @@ fn create() -> Application {
 
 /// Compacts every 4 clean changes.
 fn create_compacting() -> Application {
-    configure()
-        .with_envs([("YRBY_COMPACT_EVERY", "4")])
-        .create()
+    configure().with_envs([("YJS_COMPACT_EVERY", "4")]).create()
 }
 
-/// Successive edits by one client, each as its own yrby frame.
+/// Successive edits by one client, each as its own sync frame.
 fn edits(parts: &[&str]) -> Vec<String> {
     let doc = Doc::new();
     let body = doc.get_or_insert_text("body");
@@ -65,7 +63,7 @@ fn edits(parts: &[&str]) -> Vec<String> {
 }
 
 async fn send(app: &Application, update: &str, id: i64) {
-    app.post("/api/yrby/message")
+    app.post("/api/yjs/message")
         .header("content-type", "application/json")
         .body(json!({ "grant": grant("posts/1/body"), "name": "body", "data": { "update": update, "id": id } }).to_string())
         .await
@@ -79,7 +77,7 @@ async fn loaded(app: &Application) -> String {
         SyncMessage::SyncStep1(StateVector::default()),
     ));
     let replies: Value = app
-        .post("/api/yrby/message")
+        .post("/api/yjs/message")
         .header("content-type", "application/json")
         .body(
             json!({ "grant": grant("posts/1/body"), "name": "body", "data": { "update": step1 } })
@@ -122,14 +120,14 @@ async fn tail_rows() -> i64 {
 }
 
 fn grant(key: &str) -> String {
-    Yrby::new(SECRET).grant(key, "body", 300)
+    Yjs::new(SECRET).grant(key, "body", 300)
 }
 
 fn frame(message: Message) -> String {
     STANDARD.encode(message.encode_v1())
 }
 
-/// A client doc with `text` typed into it, and the change as a yrby frame.
+/// A client doc with `text` typed into it, and the change as a sync frame.
 fn typed(text: &str) -> (Doc, String) {
     let doc = Doc::new();
     let body = doc.get_or_insert_text("body");
@@ -144,26 +142,26 @@ fn typed(text: &str) -> (Doc, String) {
 #[laravel::test(app = create)]
 async fn open_answers_the_channel_and_a_handshake(app: Application) {
     let response = app
-        .post("/api/yrby/open")
+        .post("/api/yjs/open")
         .header("content-type", "application/json")
         .body(json!({ "grant": grant("posts/1/body"), "name": "body" }).to_string())
         .await;
     response.assert_ok();
     let body: Value = response.json();
-    assert_eq!(body["channel"], Yrby::new(SECRET).channel("posts/1/body"));
-    assert!(body["channel"].as_str().unwrap().starts_with("yrby."));
+    assert_eq!(body["channel"], Yjs::new(SECRET).channel("posts/1/body"));
+    assert!(body["channel"].as_str().unwrap().starts_with("yjs."));
     assert!(body["handshake"]["update"].is_string());
 }
 
 #[laravel::test(app = create)]
 async fn open_refuses_a_bad_grant(app: Application) {
-    app.post("/api/yrby/open")
+    app.post("/api/yjs/open")
         .header("content-type", "application/json")
         .body(json!({ "grant": "forged", "name": "body" }).to_string())
         .await
         .assert_status(403);
     // A grant for another attribute doesn't open this one.
-    app.post("/api/yrby/open")
+    app.post("/api/yjs/open")
         .header("content-type", "application/json")
         .body(json!({ "grant": grant("posts/1/body"), "name": "title" }).to_string())
         .await
@@ -176,7 +174,7 @@ async fn a_change_is_stored_relayed_to_others_and_acked(app: Application) {
     let (_, update) = typed("hello");
 
     let response = app
-        .post("/api/yrby/message")
+        .post("/api/yjs/message")
         .header("content-type", "application/json")
         .header("x-socket-id", "123.456")
         .body(
@@ -191,9 +189,9 @@ async fn a_change_is_stored_relayed_to_others_and_acked(app: Application) {
     response.assert_ok();
     assert_eq!(response.json(), json!([{ "ack": 7 }]));
 
-    let sent = broadcasts.broadcast_named(laravel_yrby::UPDATE_EVENT);
+    let sent = broadcasts.broadcast_named(y_laravel::UPDATE_EVENT);
     assert_eq!(sent.len(), 1);
-    let channel = format!("private-{}", Yrby::new(SECRET).channel("posts/1/body"));
+    let channel = format!("private-{}", Yjs::new(SECRET).channel("posts/1/body"));
     assert_eq!(sent[0].channels, [channel]);
     assert_eq!(sent[0].socket.as_deref(), Some("123.456"));
     assert_eq!(sent[0].payload["update"], update);
@@ -203,7 +201,7 @@ async fn a_change_is_stored_relayed_to_others_and_acked(app: Application) {
         SyncMessage::SyncStep1(StateVector::default()),
     ));
     let replies: Value = app
-        .post("/api/yrby/message")
+        .post("/api/yjs/message")
         .header("content-type", "application/json")
         .body(
             json!({
@@ -234,7 +232,7 @@ async fn a_change_is_stored_relayed_to_others_and_acked(app: Application) {
 async fn a_message_with_a_bad_grant_is_refused_and_not_relayed(app: Application) {
     let broadcasts = broadcast::fake();
     let (_, update) = typed("nope");
-    app.post("/api/yrby/message")
+    app.post("/api/yjs/message")
         .header("content-type", "application/json")
         .body(
             json!({ "grant": "forged", "name": "body", "data": { "update": update, "id": 1 } })
@@ -248,13 +246,13 @@ async fn a_message_with_a_bad_grant_is_refused_and_not_relayed(app: Application)
 #[laravel::test(app = create)]
 async fn documents_are_kept_apart(app: Application) {
     let (_, update) = typed("one");
-    app.post("/api/yrby/message")
+    app.post("/api/yjs/message")
         .header("content-type", "application/json")
         .body(json!({ "grant": grant("posts/1/body"), "name": "body", "data": { "update": update, "id": 1 } }).to_string())
         .await
         .assert_ok();
     let sv_two = app
-        .post("/api/yrby/open")
+        .post("/api/yjs/open")
         .header("content-type", "application/json")
         .body(json!({ "grant": grant("posts/2/body"), "name": "body" }).to_string())
         .await
@@ -273,7 +271,7 @@ async fn a_large_change_goes_out_in_parts_under_reverbs_limit(app: Application) 
     let broadcasts = broadcast::fake();
     let (_, update) = typed(&"x".repeat(20_000));
 
-    app.post("/api/yrby/message")
+    app.post("/api/yjs/message")
         .header("content-type", "application/json")
         .header("x-socket-id", "123.456")
         .body(json!({ "grant": grant("posts/1/body"), "name": "body", "data": { "update": update, "id": 3 } }).to_string())
@@ -282,10 +280,10 @@ async fn a_large_change_goes_out_in_parts_under_reverbs_limit(app: Application) 
 
     assert!(
         broadcasts
-            .broadcast_named(laravel_yrby::UPDATE_EVENT)
+            .broadcast_named(y_laravel::UPDATE_EVENT)
             .is_empty()
     );
-    let parts = broadcasts.broadcast_named(laravel_yrby::UPDATE_PART_EVENT);
+    let parts = broadcasts.broadcast_named(y_laravel::UPDATE_PART_EVENT);
     assert!(parts.len() > 1, "split into {} parts", parts.len());
     for (index, part) in parts.iter().enumerate() {
         assert_eq!(part.socket.as_deref(), Some("123.456"));

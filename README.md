@@ -1,4 +1,4 @@
-# laravel-yrby
+# y-laravel
 
 Collaborative documents for [Laravel Rust](https://laravel.com/rust), built on
 [yrby](https://github.com/jpcamara/yrby). Several people edit the same
@@ -15,39 +15,39 @@ Reverb speaks the Pusher protocol, where the server never sees what a client
 sends over its socket. So a client sends its changes over HTTP, and the app
 relays them through Reverb:
 
-- `POST /api/yrby/open` checks a grant and answers the document's private
+- `POST /api/yjs/open` checks a grant and answers the document's private
   channel and the server's side of the sync handshake.
-- `POST /api/yrby/message` stores a change, broadcasts it to everyone except
+- `POST /api/yjs/message` stores a change, broadcasts it to everyone except
   the tab that sent it, and answers with an acknowledgment.
 
 Documents live in two tables, `y_documents` and `y_document_updates`, with
 the same schema as yrby's Rails engine. Every 64 changes
-(`YRBY_COMPACT_EVERY`) are merged into the document's snapshot.
+(`YJS_COMPACT_EVERY`) are merged into the document's snapshot.
 
 ## Server
 
 ```toml
 [dependencies]
-laravel-yrby = { git = "https://github.com/jpcamara/laravel-yrby" }
+y-laravel = { git = "https://github.com/jpcamara/y-laravel" }
 ```
 
 Register the provider in `src/app.rs`, authorize the channel in
-`src/routes/channels.rs`, set `YRBY_SECRET`, and run `laravel migrate`:
+`src/routes/channels.rs`, set `YJS_SECRET`, and run `laravel migrate`:
 
 ```rust
-providers.add(laravel_yrby::YrbyServiceProvider);
+providers.add(y_laravel::YjsServiceProvider);
 ```
 
 ```rust
-channel.private("yrby.{token}", laravel_yrby::authorize_channel);
+channel.private("yjs.{token}", y_laravel::authorize_channel);
 ```
 
 A grant opens one document for a limited time. Hand one to a page once your
 app has decided the user may edit:
 
 ```rust
-pub async fn grant(Params(id): Params<i64>, yrby: Inject<Yrby>) -> Json<Value> {
-    Json(json!({ "grant": yrby.grant(&format!("posts/{id}/body"), "body", 3600) }))
+pub async fn grant(Params(id): Params<i64>, yjs: Inject<Yjs>) -> Json<Value> {
+    Json(json!({ "grant": yjs.grant(&format!("posts/{id}/body"), "body", 3600) }))
 }
 ```
 
@@ -58,10 +58,10 @@ over Laravel Echo. It isn't on npm yet.
 
 ```js
 import { ActionCableProvider } from "yrby-client";
-import { createLaravelConsumer } from "laravel-yrby";
+import { createLaravelConsumer } from "y-laravel";
 
 const consumer = createLaravelConsumer({ echo });
-const provider = new ActionCableProvider(doc, consumer, "yrby", { grant, name: "body" });
+const provider = new ActionCableProvider(doc, consumer, "yjs", { grant, name: "body" });
 ```
 
 Pass `headers` for a CSRF token if your routes need one.
@@ -73,7 +73,7 @@ driver feature to build on its own:
 
 ```sh
 cargo test --features sqlite
-YRBY_TEST_POSTGRES_URL=postgres://user@localhost/db cargo test --features postgres
+Y_LARAVEL_TEST_POSTGRES_URL=postgres://user@localhost/db cargo test --features postgres
 
 cd js && npm install && npm run build
 npm run e2e                    # examples/demo with its own Reverb, on SQLite

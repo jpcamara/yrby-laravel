@@ -1,0 +1,14 @@
+{% extends "layout" %}
+{% block body %}
+<header>
+    <h1>Posts</h1>
+    <form class="inline" method="POST" action="/logout">{{ csrf_field() }}<span class="muted">{{ name }}</span> <button type="submit">Sign out</button></form>
+</header>
+<ul>
+    {% for post in posts %}
+    <li><a href="/posts/{{ post.id }}">{{ post.title }}</a></li>
+    {% else %}
+    <li class="muted">Your team has no posts.</li>
+    {% endfor %}
+</ul>
+{% endblock %}

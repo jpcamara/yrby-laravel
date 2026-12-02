@@ -1,42 +1,36 @@
-//! The smallest Laravel Rust app with collaborative documents: yrby-laravel's
-//! provider, its channel, and a route that hands out grants.
+//! A small Laravel Rust app with collaborative documents: people sign in,
+//! and everyone on a post's team edits its body together.
 
-use laravel::broadcast::Channels;
+pub mod config;
+pub mod handlers;
+pub mod models;
+mod routes;
+#[path = "../database/seeders/mod.rs"]
+pub mod seeders;
+
 use laravel::foundation::ApplicationBuilder;
-use laravel::prelude::*;
-use serde_json::json;
-use yrby_laravel::{Yrby, YrbyServiceProvider};
+use laravel::{Application, model};
+use yrby_laravel::YrbyServiceProvider;
+
+use crate::models::User;
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
+        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_auth(|auth, _| {
+            auth.session::<model::Users<User>>();
+        })
         .with_providers(|providers| {
             providers.add(YrbyServiceProvider);
         })
         .with_routing(|routing, _| {
-            routing.web(web).api(api).channels(channels).health("/up");
+            routing
+                .web(routes::web)
+                .channels(routes::channels)
+                .health("/up");
         })
 }
 
 pub fn create() -> Application {
     configure().create()
-}
-
-fn web(route: &mut Router) {
-    // A page visit starts the session and sets the XSRF-TOKEN cookie that
-    // Echo's channel authorization (`POST /broadcasting/auth`) needs.
-    route.get("/", async || "yrby on Laravel Rust");
-}
-
-fn api(route: &mut Router) {
-    route.get("/demo/grant/{id}", grant);
-}
-
-fn channels(channel: &mut Channels) {
-    channel.private("yrby.{token}", yrby_laravel::authorize_channel);
-}
-
-/// `GET /api/demo/grant/{id}`: a grant for post `id`'s body. A real app
-/// checks that the user may edit the post first.
-pub async fn grant(Params(id): Params<i64>, yrby: Inject<Yrby>) -> Json<serde_json::Value> {
-    Json(json!({ "grant": yrby.grant(&format!("posts/{id}/body"), "body", 3600) }))
 }

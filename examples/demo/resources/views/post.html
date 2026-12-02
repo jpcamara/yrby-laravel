@@ -1,0 +1,16 @@
+{% extends "layout" %}
+{% block title %}{{ title }}{% endblock %}
+{% block body %}
+<header>
+    <h1>{{ title }}</h1>
+    <form class="inline" method="POST" action="/logout">{{ csrf_field() }}<span class="muted">{{ name }}</span> <button type="submit">Sign out</button></form>
+</header>
+<p class="muted">Status: <span id="status">connecting</span> · Here now: <span id="people">just you</span></p>
+<div id="editor"
+     data-post-id="{{ post_id }}"
+     data-user-name="{{ name }}"
+     data-reverb-key="{{ reverb_key }}"
+     data-reverb-host="{{ reverb_host }}"
+     data-reverb-port="{{ reverb_port }}"></div>
+<script type="module" src="/build/editor.js"></script>
+{% endblock %}

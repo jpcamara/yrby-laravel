@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- Echo reads this for its channel authorization request. -->
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <title>{% block title %}yrby on Laravel Rust{% endblock %}</title>
+    <style>
+        body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; color: #1c1917; }
+        header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+        form.inline { display: inline; }
+        input, button { font: inherit; padding: .4rem .6rem; }
+        label { display: block; margin: .75rem 0 .25rem; }
+        .error { color: #b91c1c; }
+        .muted { color: #78716c; }
+        #editor .tiptap { border: 1px solid #d6d3d1; border-radius: .5rem; padding: .75rem 1rem; min-height: 14rem; outline: none; }
+        .collaboration-carets__caret { border-left: 2px solid; margin-left: -1px; position: relative; }
+        .collaboration-carets__label { position: absolute; top: -1.3em; left: -2px; font-size: .7rem; padding: 0 .3rem; border-radius: .25rem; color: #fff; white-space: nowrap; user-select: none; }
+    </style>
+</head>
+<body>
+{% block body %}{% endblock %}
+</body>
+</html>

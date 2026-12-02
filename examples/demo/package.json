@@ -1,0 +1,25 @@
+{
+  "name": "yrby-laravel-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild resources/js/editor.js --bundle --format=esm --target=es2022 --outfile=public/build/editor.js --log-level=warning"
+  },
+  "dependencies": {
+    "@tiptap/core": "^3.35.1",
+    "@tiptap/extension-collaboration": "^3.35.1",
+    "@tiptap/extension-collaboration-caret": "^3.35.1",
+    "@tiptap/pm": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
+    "@tiptap/y-tiptap": "^3.3.1",
+    "laravel-echo": "^2.6.3",
+    "pusher-js": "^8.6.0",
+    "y-protocols": "^1.0.5",
+    "yjs": "^13.6.0",
+    "yrby-client": "^0.7.1",
+    "yrby-laravel": "file:../../js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

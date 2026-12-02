@@ -18,7 +18,7 @@ use yrby_laravel::{
 use yrs::sync::{Message, SyncMessage};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{Doc, GetString, StateVector, Text, Transact, Update};
+use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
 
 /// The app's side of things. yrby-laravel adds no routes: an app owns one
 /// per document, decides there who may use it, and hands the request over.
@@ -327,6 +327,36 @@ async fn a_change_is_stored_relayed_to_others_and_acked(app: Application) {
         .apply_update(Update::decode_v1(&state).unwrap())
         .unwrap();
     assert_eq!(body.get_string(&joined.transact()), "hello");
+}
+
+// A client that reconnects with edits made offline sends them as a SyncStep2.
+// Everyone else gets them as a plain update: a browser counts itself synced
+// when it receives a SyncStep2, and one that had just joined would stop
+// waiting for the server's answer with an empty document.
+#[laravel::test(app = create)]
+async fn a_clients_sync_step2_is_broadcast_as_an_update(app: Application) {
+    let broadcasts = broadcast::fake();
+    let offline = Doc::new();
+    let body = offline.get_or_insert_text("body");
+    body.insert(&mut offline.transact_mut(), 0, "written offline");
+    let edits = offline
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    let step2 = frame(Message::Sync(SyncMessage::SyncStep2(edits)));
+
+    let response = message(&app, "posts/1/body", json!({ "update": step2, "id": 1 })).await;
+    response.assert_ok();
+    assert_eq!(response.json(), json!([{ "ack": 1 }]));
+
+    let sent = broadcasts.broadcast_named(yrby_laravel::UPDATE_EVENT);
+    assert_eq!(sent.len(), 1);
+    let bytes = STANDARD
+        .decode(sent[0].payload["update"].as_str().unwrap())
+        .unwrap();
+    let Message::Sync(SyncMessage::Update(update)) = Message::decode_v1(&bytes).unwrap() else {
+        panic!("peers must get an Update, not a SyncStep2");
+    };
+    assert_eq!(text_of(&update), "written offline");
 }
 
 // The package checks nothing about who is asking, so what a refusal stores

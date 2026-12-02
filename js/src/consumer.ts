@@ -22,7 +22,22 @@ export interface EchoLike {
   private(channel: string): EchoChannelLike;
   leave(channel: string): void;
   socketId(): string | undefined;
-  connector?: { pusher?: { connection?: { bind(event: string, callback: (states: { previous: string; current: string }) => void): void; unbind(event: string, callback?: unknown): void } } };
+  /**
+   * Echo's connector. With Reverb or Pusher it holds the pusher-js client,
+   * whose connection state this watches. Typed loosely so that every Echo
+   * fits, including the one `echo()` from `@laravel/echo-react` returns.
+   */
+  connector?: unknown;
+}
+
+interface PusherConnection {
+  bind(event: string, callback: (states: { previous: string; current: string }) => void): void;
+  unbind(event: string, callback?: unknown): void;
+}
+
+// The pusher-js connection behind an Echo instance, if it has one.
+function connectionOf(echo: EchoLike): PusherConnection | undefined {
+  return (echo.connector as { pusher?: { connection?: PusherConnection } } | undefined)?.pusher?.connection;
 }
 
 export interface EchoChannelLike {
@@ -110,7 +125,7 @@ class LaravelSubscription implements CableSubscription {
     private readonly handlers: Handlers,
   ) {
     this.#fetch = opts.fetch ?? fetch.bind(globalThis);
-    opts.echo.connector?.pusher?.connection?.bind("state_change", this.#onStateChange);
+    connectionOf(opts.echo)?.bind("state_change", this.#onStateChange);
     void this.#open();
   }
 
@@ -135,7 +150,7 @@ class LaravelSubscription implements CableSubscription {
     if (this.#stopped) return;
     this.#stopped = true;
     clearTimeout(this.#retryTimer);
-    this.opts.echo.connector?.pusher?.connection?.unbind("state_change", this.#onStateChange);
+    connectionOf(this.opts.echo)?.unbind("state_change", this.#onStateChange);
     if (this.#channel) this.opts.echo.leave(this.#channel);
   }
 

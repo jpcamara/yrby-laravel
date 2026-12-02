@@ -29,8 +29,8 @@ it end to end, from real browser pages, on SQLite and Postgres.
 
 ### 1. Add the crate
 
-Your app needs Laravel's `reverb` feature for broadcasting, along with its
-database driver. PostgreSQL, MySQL, MariaDB and SQLite all work.
+Add `yrby-laravel`, and add `reverb` to the features `laravel-rust` already
+has in your `Cargo.toml`. PostgreSQL, MySQL, MariaDB and SQLite all work.
 
 ```toml
 # Cargo.toml
@@ -40,6 +40,9 @@ yrby-laravel = { git = "https://github.com/jpcamara/yrby-laravel" }
 ```
 
 ### 2. Point broadcasting at Reverb
+
+A new app's `.env` already has these lines, with `BROADCAST_CONNECTION=log`
+and the three `REVERB_APP_*` values empty. Fill them in:
 
 ```sh
 # .env
@@ -61,7 +64,7 @@ same ones. `reverb:start` won't run without all three.
 ### 3. Register the provider
 
 ```rust
-// src/lib.rs
+// src/app.rs in a new app (the demo keeps this in src/lib.rs)
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(laravel::db::migrations!("database/migrations"))
@@ -115,7 +118,7 @@ Then give the post's body a route and a channel, each naming that policy
 method:
 
 ```rust
-// src/routes.rs
+// src/routes/web.rs and src/routes/channels.rs in a new app
 use yrby_laravel::{DocumentChannels, DocumentRoutes};
 
 pub fn web(route: &mut Router) {
@@ -191,20 +194,103 @@ laravel reverb:start   # Reverb, in another terminal (or: cargo run -- reverb:st
 
 ### 7. Open the document in the browser
 
-The page needs Laravel's CSRF token in a meta tag. Echo reads it when it
-authorizes the document's private channel:
+The browser package isn't on npm yet, so build a tarball from this repo and
+install that, with [yrby-client](https://www.npmjs.com/package/yrby-client)
+beside it:
 
-```html
-<!-- resources/views/layout.html -->
-<meta name="csrf-token" content="{{ csrf_token() }}">
+```sh
+git clone https://github.com/jpcamara/yrby-laravel
+(cd yrby-laravel/js && npm install && npm run build && npm pack)
+
+# in your app
+npm install ../yrby-laravel/js/yrby-laravel-0.0.1.tgz yrby-client
 ```
 
-The script needs one call from this repo's `js/` package (not on npm yet):
-`openDocument`, given the URL of the document's route. It opens the document
-over [Laravel Echo](https://laravel.com/docs/broadcasting#client-side-installation),
+Install the tarball, not the folder. A linked folder brings a second copy of
+Yjs into the bundle, and the editors stop syncing ("Yjs was already
+imported").
+
+`openDocument` takes the URL of the document's route. It opens the document
+over [Laravel Echo](https://laravel.com/rust/docs/broadcasting#installing-echo),
 sends each change to the route, and tells everyone else who this person is.
-The demo binds a [Tiptap](https://tiptap.dev) editor; any editor with a Yjs
-binding works the same way.
+It gives back a Yjs document, so any editor with a Yjs binding works.
+
+#### In a new Laravel Rust app (React)
+
+`laravel new` gives you Inertia and React. Set Echo up the way
+[Laravel's broadcasting guide](https://laravel.com/rust/docs/broadcasting#installing-echo)
+says, which is one `npm install` and one call in `resources/js/app.tsx`:
+
+```sh
+npm install @laravel/echo-react laravel-echo pusher-js
+```
+
+```tsx
+// resources/js/app.tsx
+import { configureEcho } from '@laravel/echo-react';
+
+configureEcho({ broadcaster: 'reverb', namespace: false });
+```
+
+Then a page opens the document when it mounts and closes it when it leaves.
+This one binds a [Tiptap](https://tiptap.dev) editor:
+
+```tsx
+// resources/js/pages/Post.tsx
+import { echo } from '@laravel/echo-react';
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCaret from '@tiptap/extension-collaboration-caret';
+import { EditorContent, useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import { useEffect, useState } from 'react';
+import { openDocument, type OpenDocument } from 'yrby-laravel';
+
+export default function Post({ post, userName }: { post: { id: number }; userName: string }) {
+    const [opened, setOpened] = useState<OpenDocument | null>(null);
+    const [refused, setRefused] = useState<number | null>(null);
+
+    useEffect(() => {
+        const document = openDocument(`/posts/${post.id}/body`, {
+            echo: echo(),
+            user: { name: userName, color: '#2563eb' },
+            // The app said no: stop the person typing into a document that won't save.
+            onRefused: setRefused,
+        });
+        setOpened(document);
+        return () => void document.close();
+    }, [post.id, userName]);
+
+    return opened && <Editor opened={opened} userName={userName} editable={!refused} />;
+}
+
+function Editor({ opened, userName, editable }: { opened: OpenDocument; userName: string; editable: boolean }) {
+    const editor = useEditor(
+        {
+            editable,
+            extensions: [
+                // The document keeps its own history, so Tiptap's undo is turned off.
+                StarterKit.configure({ undoRedo: false }),
+                Collaboration.configure({ document: opened.doc }),
+                CollaborationCaret.configure({ provider: opened.provider, user: { name: userName, color: '#2563eb' } }),
+            ],
+        },
+        [opened],
+    );
+    return <EditorContent editor={editor} />;
+}
+```
+
+This was tried in an app made from Laravel's skeleton
+([laravel/rust](https://github.com/laravel/rust)): with steps 1 to 6 and
+these two files, two people edited a post together in real browsers, saw
+each other's carets, and got the text back from the database after a reload.
+
+#### Without React
+
+The demo's page is plain JavaScript, with an Echo instance of its own. It
+also has Laravel's CSRF token in a meta tag
+(`<meta name="csrf-token" content="{{ csrf_token() }}">`), which Echo reads
+when it authorizes the channel:
 
 ```js
 // resources/js/editor.js, trimmed
@@ -230,7 +316,6 @@ const user = { name: userName, color: "#2563eb" };
 const { doc, provider } = openDocument(`/posts/${postId}/body`, {
   echo,
   user,
-  // The app said no: stop the person typing into a document that won't save.
   onRefused(status) {
     editor.setEditable(false);
   },
@@ -239,7 +324,6 @@ const { doc, provider } = openDocument(`/posts/${postId}/body`, {
 const editor = new Editor({
   element,
   extensions: [
-    // The document keeps its own history, so Tiptap's undo is turned off.
     StarterKit.configure({ undoRedo: false }),
     Collaboration.configure({ document: doc }),
     CollaborationCaret.configure({ provider, user }),
@@ -264,12 +348,13 @@ const editor = new Editor({
   for someone signed out, `403` for someone no longer allowed, `419` when
   the page's session has expired. The document stops syncing, and anything
   typed after that stays in the page only.
-- **With `echo` left out** it uses `window.Echo`.
+- **With `echo` left out** it uses `window.Echo`. `configureEcho` doesn't
+  set that, so a React app passes `echo()`.
 
 The package is a thin layer over
-[yrby-client](https://www.npmjs.com/package/yrby-client), which needs to be
-installed beside it; `createLaravelConsumer` is the piece underneath, for
-using yrby-client's own API.
+[yrby-client](https://www.npmjs.com/package/yrby-client);
+`createLaravelConsumer` is the piece underneath, for using yrby-client's
+own API.
 
 ### A record's documents
 

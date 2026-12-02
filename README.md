@@ -11,8 +11,11 @@ until that crate is published.
 
 ## Using it
 
-The server code below is taken from [`examples/demo`](examples/demo), which CI
-runs end to end on SQLite and Postgres.
+![Two people editing a post together](docs/editor.png)
+
+The code below is from [`examples/demo`](examples/demo): a small app where
+people sign in and everyone on a post's team edits its body together. CI runs
+it end to end, from real browser pages, on SQLite and Postgres.
 
 ### 1. Add the crate
 
@@ -39,42 +42,45 @@ REVERB_HOST=localhost
 REVERB_PORT=8080
 ```
 
-The app refuses to boot without `YRBY_SECRET`.
-
 ### 3. Register the provider and the channel
 
 ```rust
-// src/app.rs
-use laravel::broadcast::Channels;
-use laravel::foundation::ApplicationBuilder;
-use laravel::prelude::*;
-use serde_json::json;
-use yrby_laravel::{Yrby, YrbyServiceProvider};
-
+// src/lib.rs
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
+        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_auth(|auth, _| {
+            auth.session::<model::Users<User>>();
+        })
         .with_providers(|providers| {
             providers.add(YrbyServiceProvider);
         })
         .with_routing(|routing, _| {
-            routing.web(web).api(api).channels(channels).health("/up");
+            routing
+                .web(routes::web)
+                .channels(routes::channels)
+                .health("/up");
         })
 }
+```
 
-fn channels(channel: &mut Channels) {
-    channel.private("yrby.{token}", yrby_laravel::authorize_channel);
+```rust
+// src/routes.rs
+pub fn channels(channel: &mut Channels) {
+    channel.private("yrby.{token}", signed_in);
 }
 
-fn web(route: &mut Router) {
-    // Your pages. A page visit starts the session and sets the XSRF-TOKEN
-    // cookie that Echo's channel authorization needs.
-    route.get("/", async || "yrby on Laravel Rust");
+/// A document's channel name can't be guessed, and only a grant reveals it.
+/// On top of that, only someone signed in may subscribe.
+async fn signed_in(_user: Authenticated<User>) -> bool {
+    true
 }
 ```
 
 The provider adds two routes, `POST /api/yrby/open` and
 `POST /api/yrby/message`, and a migration for two tables. You don't call the
-routes yourself; the browser package does.
+routes yourself; the browser package does. If anyone may subscribe, pass
+`yrby_laravel::authorize_channel` in place of `signed_in`.
 
 ### 4. Create the tables
 
@@ -84,25 +90,51 @@ laravel migrate        # or: cargo run -- migrate
 
 This creates `y_documents` and `y_document_updates`.
 
-### 5. Hand out grants
+### 5. Hand out grants to the people who may edit
 
 A grant lets a page open one document for a limited time. Your app decides
-who gets one, so this is where your own authorization goes. The first
-argument is the document's key: any string that names it, such as
-`posts/42/body`.
+who gets one, with whatever authorization it already has. In the demo, a
+policy says everyone on a post's team may edit it:
 
 ```rust
-// src/app.rs
-fn api(route: &mut Router) {
-    route.get("/demo/grant/{id}", grant);
+// src/models.rs
+pub struct PostPolicy;
+
+#[policy]
+impl PostPolicy {
+    /// Everyone on a post's team may edit it.
+    pub fn edit(user: &User, post: &Post) -> bool {
+        user.team_id == post.team_id
+    }
 }
 
-/// `GET /api/demo/grant/{id}`: a grant for post `id`'s body, good for an hour.
-/// A real app checks that the user may edit the post first.
-pub async fn grant(Params(id): Params<i64>, yrby: Inject<Yrby>) -> Json<serde_json::Value> {
-    Json(json!({ "grant": yrby.grant(&format!("posts/{id}/body"), "body", 3600) }))
+impl Post {
+    /// The key of the yrby document that holds this post's body.
+    pub fn body_key(&self) -> String {
+        format!("posts/{}/body", self.id)
+    }
 }
 ```
+
+The grant route checks that policy. A guest gets a `401`, and someone on
+another team a `403`:
+
+```rust
+// src/handlers/posts.rs, routed as GET /posts/{post}/grant
+pub async fn grant(
+    user: Authenticated<User>,
+    post: Post,
+    yrby: Inject<Yrby>,
+) -> laravel::Result<Json<Value>> {
+    user.authorize(PostPolicy::edit, &post).await?;
+    Ok(Json(
+        json!({ "grant": yrby.grant(&post.body_key(), "body", 3600) }),
+    ))
+}
+```
+
+`yrby.grant(key, name, seconds)` takes the document's key (any string that
+names it), an attribute name, and how long the grant lasts.
 
 ### 6. Run the app and Reverb
 
@@ -113,67 +145,109 @@ laravel reverb:start   # Reverb, in another terminal (or: cargo run -- reverb:st
 
 ### 7. Open the document in the browser
 
-The browser side is [yrby-client](https://www.npmjs.com/package/yrby-client)
-with the consumer from this repo's `js/` folder (not on npm yet), over
+The page needs Laravel's CSRF token in a meta tag. Echo reads it when it
+authorizes the document's private channel:
+
+```html
+<!-- resources/views/layout.html -->
+<meta name="csrf-token" content="{{ csrf_token() }}">
+```
+
+The script is [yrby-client](https://www.npmjs.com/package/yrby-client) with
+the consumer from this repo's `js/` folder (not on npm yet), over
 [Laravel Echo](https://laravel.com/docs/broadcasting#client-side-installation).
+The demo binds a [Tiptap](https://tiptap.dev) editor; any editor with a Yjs
+binding works the same way.
 
 ```js
+// resources/js/editor.js, trimmed
 import Echo from "laravel-echo";
 import Pusher from "pusher-js";
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import Collaboration from "@tiptap/extension-collaboration";
+import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { DocumentSessionStore } from "yrby-client";
 import { createLaravelConsumer } from "yrby-laravel";
 
 const echo = new Echo({
   broadcaster: "reverb",
-  key: "my-app-key",          // REVERB_APP_KEY
-  wsHost: "localhost",
-  wsPort: 8080,
+  key: reverbKey,             // REVERB_APP_KEY, rendered into the page
+  wsHost: reverbHost,
+  wsPort: Number(reverbPort),
   forceTLS: false,
   enabledTransports: ["ws"],
   Pusher,
 });
-
-// One store per page. It opens each document once, however many editors use it.
 const store = DocumentSessionStore.for(createLaravelConsumer({ echo }));
 
-// Ask your app for a grant, then open the document.
-const { grant } = await (await fetch("/api/demo/grant/42")).json();
-const { session } = store.acquire({ channel: "yrby", grant, name: "body" });
-await session.whenSynced;
+// The app decides who gets a grant. `refresh` lets the session fetch a new
+// one when this one expires.
+const grantUrl = `/posts/${postId}/grant`;
+const { grant } = await (await fetch(grantUrl, { headers: { accept: "application/json" } })).json();
+const lease = store.acquire({ channel: "yrby", grant, name: "body", refresh: grantUrl });
+const { session } = lease;
 
-// session.doc is a Y.Doc: bind your editor to it, or use it directly.
-const text = session.doc.getText("content");
-text.insert(0, "hello");   // stored by the app, then sent to everyone else
+// Who this person is, for everyone else's cursors and presence lists.
+const user = { name: userName, color: "#2563eb" };
+lease.setPresence({ user });
 
-// Presence (cursors, names) goes from browser to browser and isn't stored.
-session.provider.awareness.setLocalState({ user: { name: "Ada" } });
+const editor = new Editor({
+  element,
+  extensions: [
+    // The document keeps its own history, so Tiptap's undo is turned off.
+    StarterKit.configure({ undoRedo: false }),
+    Collaboration.configure({ document: session.doc }),
+    CollaborationCaret.configure({ provider: session.provider, user }),
+  ],
+});
 ```
 
-Any editor with a Yjs binding works from here: hand it `session.doc` and
-`session.provider.awareness`.
+`session.doc` is a plain `Y.Doc` and `session.provider.awareness` is its
+presence, so you can also use them directly:
+`session.doc.getText("content").insert(0, "hello")`.
 
 ### Settings
 
 | Setting | Where | Default | What it does |
 |---|---|---|---|
-| `YRBY_SECRET` | `.env` | none, required | Signs grants and derives channel names. |
+| `YRBY_SECRET` | `.env` | none, required | Signs grants and derives channel names. Without it the app boots with a warning and yrby's routes fail. |
 | `YRBY_COMPACT_EVERY` | `.env` | `64` | How many changes a document collects before they're merged into its snapshot. |
 | `endpoint` | `createLaravelConsumer` | `/api/yrby` | Where the two routes live, if your API has a different prefix or host. |
-| `headers` | `createLaravelConsumer` | none | Extra headers on those requests, such as a CSRF token. |
+| `headers` | `createLaravelConsumer` | none | Extra headers on those requests. |
 
-### What has and hasn't been tried
+### Try the demo
 
-- **Tested in CI:** steps 1 to 6, using the built binary's `migrate` and
-  `reverb:start` commands (not the `laravel` CLI), and the step 7 code running
-  in Node with one Echo connection per client: typing both ways, presence,
-  catching up after a disconnect, large pastes, compaction, and a forged grant
-  being refused.
-- **Not tested yet:** a real browser page. In Node, the test passes the session
-  cookie and CSRF token to Echo's channel authorization by hand. A browser
-  sends cookies itself, but Echo's `POST /broadcasting/auth` still needs the
-  CSRF token your app issues.
-- **Not shown:** a grant route with real authorization. The demo hands a grant
-  to anyone.
+```sh
+cd js && npm install && npm run build && cd ..
+cd examples/demo
+npm install && npm run build        # bundles the editor page's JavaScript
+cargo run -- key:generate           # creates .env from .env.example
+cargo run -- migrate
+cargo run -- db:seed                # Ada and Grace on one team, Mallory on another
+cargo run                           # http://localhost:8000
+cargo run -- reverb:start           # in another terminal
+```
+
+Sign in as `ada@example.com` in one browser and `grace@example.com` in
+another (the password is `password`), and open "Team notes" in both.
+`mallory@example.com` is on another team and gets a 403 for that post.
+
+### What the tests cover
+
+- **In real browser pages** (`npm run e2e:browser`, Chromium through
+  Playwright):
+  - a guest is sent to the login page, and lands on the post after signing in;
+  - two people see each other's typing, carets and names;
+  - a reload brings the document back from the database;
+  - someone on another team is refused the page and the grant;
+  - signing out works.
+- **From Node clients** (`npm run e2e`): catching up after a disconnect, large
+  pastes, compaction, a forged grant being refused, and a guest being refused
+  the channel.
+- **Both** run in CI on SQLite and Postgres, using the built binary's
+  `migrate`, `db:seed` and `reverb:start` commands (not the `laravel` CLI).
+- **Only Chromium** has been tried, and only on `localhost` over plain HTTP.
 
 ## How it works
 
@@ -203,8 +277,9 @@ cargo test --features sqlite
 YRBY_TEST_POSTGRES_URL=postgres://user@localhost/db cargo test --features postgres
 
 cd js && npm install && npm run build
-npm run e2e                    # examples/demo with its own Reverb, on SQLite
-E2E_DB=postgres npm run e2e    # on Postgres at PG_URL
+npm run e2e                    # Node clients against examples/demo, on SQLite
+npm run e2e:browser            # real browser pages (npx playwright install chromium)
+E2E_DB=postgres npm run e2e    # either one on Postgres at PG_URL
 LATENCY=1 npm run e2e          # also time keystrokes between two clients
 ```
 
@@ -213,6 +288,10 @@ LATENCY=1 npm run e2e          # also time keystrokes between two clients
 - Encryption at rest, and binding a document to a record.
 - MySQL and MariaDB (the store uses `ON CONFLICT`).
 - A document's channel name never expires, while grants do.
+- Someone who joins late doesn't see who is already there for up to 15
+  seconds, because the published yrby-client doesn't answer a new peer's
+  presence yet ([jpcamara/yrby#147](https://github.com/jpcamara/yrby/pull/147)).
+  The demo page does it by hand; see `resources/js/editor.js`.
 - Production Reverb: `reverb:start` is one process; Laravel's docs point
   production at managed Reverb on Laravel Cloud.
 

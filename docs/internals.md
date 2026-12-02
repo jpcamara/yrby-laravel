@@ -17,6 +17,9 @@ impl ServiceProvider for YrbyServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(async |app| {
             let config = app.config().section::<YrbyConfig>();
+            if config.secret.is_empty() {
+                return Err(laravel::Error::msg("yrby-laravel: set YRBY_SECRET"));
+            }
             Ok(Yrby::new(&config.secret)
                 .store(DatabaseStore::default().compact_every(config.compact_every)))
         });
@@ -28,7 +31,8 @@ impl ServiceProvider for YrbyServiceProvider {
             .add(laravel::db::migrations!("database/migrations"));
     }
     // config() reads YRBY_SECRET and YRBY_COMPACT_EVERY;
-    // boot() refuses to start without a secret.
+    // boot() warns when the secret is missing. It doesn't refuse to start,
+    // because console commands such as key:generate boot the app too.
 }
 ```
 

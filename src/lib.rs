@@ -50,8 +50,8 @@ pub struct YrbyConfig {
     /// Signs and checks document grants, and derives channel names.
     #[env("YRBY_SECRET", default = "")]
     pub secret: String,
-    /// How many clean changes a document collects before they are folded
-    /// into its snapshot.
+    /// How many changes a document collects before they are folded into
+    /// its snapshot.
     #[env("YRBY_COMPACT_EVERY", default = 64)]
     pub compact_every: i64,
 }

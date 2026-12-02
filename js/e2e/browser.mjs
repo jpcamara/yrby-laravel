@@ -86,8 +86,11 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
   }
 
   await waitFor("everything is saved", async () => (await status(ada)) === "synced" && (await status(grace)) === "synced");
-  const [{ n }] = sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${documentId(1)}`);
-  check(`the changes are in the database (${n} rows)`, Number(n) > 0);
+  // Rows waiting in the tail, or a snapshot they were folded into: right
+  // after a compaction the tail is empty.
+  const [{ n: tail }] = sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${documentId(1)}`);
+  const [{ n: snapshot }] = sql(`SELECT count(*) AS n FROM y_documents WHERE id = ${documentId(1)} AND state IS NOT NULL`);
+  check(`the changes are in the database (${tail} rows in the tail, ${snapshot} snapshot)`, Number(tail) + Number(snapshot) > 0);
 
   const home = await person("Ada's other tab");
   await home.goto(`${APP}/login`);

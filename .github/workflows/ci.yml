@@ -61,13 +61,22 @@ jobs:
           node-version: 22
       - run: sudo apt-get update && sudo apt-get install -y sqlite3 postgresql-client
       - working-directory: js
-        run: npm ci && npm run build
+        run: npm ci && npm run build && npx playwright install --with-deps chromium
       - name: e2e (SQLite)
         working-directory: js
         run: npm run e2e
       - name: e2e (Postgres)
         working-directory: js
         run: npm run e2e
+        env:
+          E2E_DB: postgres
+          PG_URL: postgres://yrby:yrby@127.0.0.1:5432
+      - name: browser e2e (SQLite)
+        working-directory: js
+        run: npm run e2e:browser
+      - name: browser e2e (Postgres)
+        working-directory: js
+        run: npm run e2e:browser
         env:
           E2E_DB: postgres
           PG_URL: postgres://yrby:yrby@127.0.0.1:5432

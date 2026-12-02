@@ -1,0 +1,98 @@
+// End-to-end, in real browser pages: people sign in to examples/demo through
+// its login form and edit a post together in the Tiptap editor on its page.
+//
+// This covers what a Node client can't: the browser sending the session
+// cookie, Echo finding the CSRF token for its channel authorization, and an
+// editor bound to the document. Needs what e2e/sync.mjs needs, plus a
+// Chromium (`npx playwright install chromium`, or BROWSER_PATH for one you
+// already have). Run from js/ after `npm run build`:
+//
+//   npm run e2e:browser
+//   E2E_DB=postgres npm run e2e:browser
+import { chromium } from "playwright";
+import { APP, BACKEND, documentId, sql, startApp } from "./app.mjs";
+import { check, run, waitFor } from "./harness.mjs";
+
+await startApp({ page: true });
+const browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH || undefined });
+const errors = [];
+
+// A person: their own browser context, so their own cookies.
+async function person(name) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(`${name}: ${error.message}`));
+  return page;
+}
+async function signIn(page, email) {
+  await page.fill("#email", email);
+  await page.fill("#password", "password");
+  await page.click("button[type=submit]");
+  await page.waitForLoadState("load");
+}
+const editorText = (page) => page.evaluate(() => window.yrby?.editor.getText() ?? null);
+const status = (page) => page.textContent("#status");
+const synced = (page) => async () => (await status(page)) === "synced";
+const typeInto = async (page, text) => {
+  await page.locator("#editor .tiptap").click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(text);
+};
+
+await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, async () => {
+  const ada = await person("Ada");
+  await ada.goto(`${APP}/posts/1`);
+  check("a guest is sent to the login page", new URL(ada.url()).pathname === "/login");
+  await signIn(ada, "ada@example.com");
+  check("after signing in, Ada lands on the post she asked for", new URL(ada.url()).pathname === "/posts/1");
+  await waitFor("Ada's editor opens the document", synced(ada));
+
+  const grace = await person("Grace");
+  await grace.goto(`${APP}/posts/1`);
+  await signIn(grace, "grace@example.com");
+  await waitFor("Grace's editor opens the document", synced(grace));
+
+  await waitFor("Ada sees that Grace is here", async () => (await ada.textContent("#people")) === "Grace");
+  await waitFor("Grace sees that Ada is here", async () => (await grace.textContent("#people")) === "Ada");
+
+  await typeInto(ada, "Hello from Ada.");
+  await waitFor("Grace sees Ada's typing", async () => (await editorText(grace)) === "Hello from Ada.");
+  await typeInto(grace, " And from Grace.");
+  await waitFor("Ada sees Grace's typing", async () => (await editorText(ada)) === "Hello from Ada. And from Grace.");
+  await waitFor("Ada sees Grace's caret, labelled with her name", async () =>
+    (await ada.locator("#editor .collaboration-carets__label").allTextContents()).includes("Grace"));
+
+  // SCREENSHOT=path saves Ada's page here, with Grace's caret in it.
+  if (process.env.SCREENSHOT) {
+    await ada.setViewportSize({ width: 760, height: 420 });
+    await ada.screenshot({ path: process.env.SCREENSHOT });
+  }
+
+  await waitFor("everything is saved", async () => (await status(ada)) === "synced" && (await status(grace)) === "synced");
+  const [{ n }] = sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${documentId(1)}`);
+  check(`the changes are in the database (${n} rows)`, Number(n) > 0);
+
+  await ada.reload();
+  await waitFor("after a reload, the document comes back from the database",
+    async () => (await editorText(ada)) === "Hello from Ada. And from Grace.");
+
+  // Mallory is on another team: the app refuses her the page and the grant.
+  const mallory = await person("Mallory");
+  await mallory.goto(`${APP}/login`);
+  await signIn(mallory, "mallory@example.com");
+  const page = await mallory.goto(`${APP}/posts/1`);
+  check(`Mallory can't open the other team's post (${page.status()})`, page.status() === 403);
+  const grant = await mallory.goto(`${APP}/posts/1/grant`);
+  check(`and gets no grant for it (${grant.status()})`, grant.status() === 403);
+  await mallory.goto(`${APP}/posts/2`);
+  await waitFor("Mallory's own post opens, empty", async () =>
+    (await status(mallory)) === "synced" && (await editorText(mallory)) === "");
+
+  await ada.click("form[action='/logout'] button");
+  await ada.waitForLoadState("load");
+  await ada.goto(`${APP}/posts/1`);
+  check("after signing out, Ada is sent to the login page again", new URL(ada.url()).pathname === "/login");
+
+  check(`no page threw an error${errors.length ? `: ${errors.join("; ")}` : ""}`, errors.length === 0);
+  await browser.close();
+});

@@ -1,13 +1,14 @@
 // End-to-end: yrby-client against a Laravel Rust app running yrby-laravel.
 //
 //   clients (yrby-client's DocumentSessionStore + createLaravelConsumer
-//            + laravel-echo/pusher-js)
+//            + laravel-echo/pusher-js), each signed in as one of the demo's users
 //     -> HTTP: examples/demo (yrby-laravel) -> y_documents + y_document_updates
 //     <- Reverb (the app's own `reverb:start`), Pusher protocol
 //
 // Each client has its own Echo, so its own WebSocket, the way two browser tabs
-// would. Needs cargo (the repo's rust-toolchain.toml picks Rust 1.99), and
-// sqlite3 or a Postgres with psql on PATH. Run from js/ after `npm run build`:
+// would. e2e/browser.mjs covers the same app from real browser pages. Needs
+// cargo (the repo's rust-toolchain.toml picks Rust 1.99), and sqlite3 or a
+// Postgres with psql on PATH. Run from js/ after `npm run build`:
 //
 //   npm run e2e                     # SQLite
 //   E2E_DB=postgres npm run e2e     # Postgres at PG_URL
@@ -15,86 +16,21 @@
 //
 // PG_URL names a server whose user can create databases (default
 // postgres://yrby@127.0.0.1:55433).
-import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
 import Echo from "laravel-echo";
 import Pusher from "pusher-js";
 import { DocumentSessionStore } from "yrby-client";
 import { createLaravelConsumer } from "../dist/index.js";
-import { check, healthy, measureLatency, run, sleep, start, type, verbose, waitFor } from "./harness.mjs";
+import { APP, BACKEND, COMPACT_EVERY, REVERB_KEY, Tab, WS_PORT, documentId, sql, startApp } from "./app.mjs";
+import { check, measureLatency, run, sleep, type, verbose, waitFor } from "./harness.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const app = path.resolve(here, "../../examples/demo");
-const TARGET = process.env.CARGO_TARGET_DIR || path.join(app, "target");
-const HTTP_PORT = Number(process.env.HTTP_PORT || 5171);
-const WS_PORT = Number(process.env.WS_PORT || 8171);
-const API = `http://127.0.0.1:${HTTP_PORT}`;
-const REVERB_KEY = "yrby-e2e-key";
-const scratch = mkdtempSync(path.join(tmpdir(), "yrby-laravel-"));
-const SQLITE = path.join(scratch, "e2e.sqlite");
-const BACKEND = process.env.E2E_DB === "postgres" ? "postgres" : "sqlite";
-const PG_URL = process.env.PG_URL || "postgres://yrby@127.0.0.1:55433";
-const PG_DATABASE = `yrby_laravel_e2e_${process.pid}`;
-const DATABASE_URL = BACKEND === "postgres" ? `${PG_URL}/${PG_DATABASE}` : `sqlite://${SQLITE}?mode=rwc`;
-const COMPACT_EVERY = 16;
-// run() exits the process, so clean up on exit.
-process.on("exit", () => {
-  rmSync(scratch, { recursive: true, force: true });
-  if (BACKEND === "postgres") psql("postgres", `DROP DATABASE IF EXISTS ${PG_DATABASE} WITH (FORCE)`);
-});
-
-const env = {
-  APP_ENV: "local",
-  APP_DEBUG: "true",
-  APP_KEY: `base64:${randomBytes(32).toString("base64")}`,
-  LOG_CHANNEL: "stderr",
-  YRBY_SECRET: randomBytes(32).toString("hex"),
-  DB_CONNECTION: BACKEND,
-  DATABASE_URL,
-  YRBY_COMPACT_EVERY: String(COMPACT_EVERY),
-  CACHE_STORE: "memory",
-  SESSION_DRIVER: "memory",
-  QUEUE_CONNECTION: "sync",
-  BROADCAST_CONNECTION: "reverb",
-  REVERB_APP_ID: "1",
-  REVERB_APP_KEY: REVERB_KEY,
-  REVERB_APP_SECRET: randomBytes(16).toString("hex"),
-  REVERB_HOST: "127.0.0.1",
-  REVERB_PORT: String(WS_PORT),
-  REVERB_SCHEME: "http",
-  REVERB_SERVER_HOST: "127.0.0.1",
-  REVERB_SERVER_PORT: String(WS_PORT),
-  SERVER_HOST: "127.0.0.1",
-  SERVER_PORT: String(HTTP_PORT),
-};
-
-function psql(database, query) {
-  return execFileSync("psql", [`${PG_URL}/${database}`, "-At", "-c", query], { encoding: "utf8" });
-}
-const sql = (query) => {
-  if (BACKEND === "postgres") return JSON.parse(psql(PG_DATABASE, `SELECT coalesce(json_agg(t), '[]') FROM (${query}) t`));
-  const out = execFileSync("sqlite3", ["-json", SQLITE, query], { encoding: "utf8" }).trim();
-  return out ? JSON.parse(out) : [];
-};
-const DOCUMENT = "(SELECT id FROM y_documents WHERE key = 'posts/1/body')";
+const DOCUMENT = documentId(1);
 
 // --- clients -----------------------------------------------------------------
 const clients = [];
-// Each client is a browser tab: a page visit gives it a session cookie and an
-// XSRF-TOKEN cookie, which Echo's channel authorization needs.
-async function visit() {
-  const response = await fetch(`${API}/`);
-  const cookies = response.headers.getSetCookie().map((cookie) => cookie.split(";")[0]);
-  const xsrf = cookies.find((cookie) => cookie.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length);
-  return { cookie: cookies.join("; "), xsrf: decodeURIComponent(xsrf ?? "") };
-}
-
-async function client(label) {
-  const tab = await visit();
+// Each client is a browser tab signed in as `email`. Echo's channel
+// authorization sends that tab's session cookie and CSRF token.
+async function client(label, email = "ada@example.com") {
+  const tab = await new Tab().signIn(email);
   const echo = new Echo({
     broadcaster: "reverb",
     key: REVERB_KEY,
@@ -105,9 +41,9 @@ async function client(label) {
     Pusher,
     authorizer: (channel) => ({
       authorize: (socketId, callback) => {
-        fetch(`${API}/broadcasting/auth`, {
+        tab.fetch("/broadcasting/auth", {
           method: "POST",
-          headers: { "content-type": "application/json", accept: "application/json", cookie: tab.cookie, "x-xsrf-token": tab.xsrf },
+          headers: { "content-type": "application/json", accept: "application/json" },
           body: JSON.stringify({ socket_id: socketId, channel_name: channel.name }),
         })
           .then(async (response) => {
@@ -131,10 +67,11 @@ async function client(label) {
     socketId: () => echo.socketId(),
     connector: echo.connector,
   };
-  const consumer = createLaravelConsumer({ echo: counted, endpoint: `${API}/api/yrby` });
+  const consumer = createLaravelConsumer({ echo: counted, endpoint: `${APP}/api/yrby` });
   const store = DocumentSessionStore.for(consumer);
   const self = {
     label,
+    tab,
     echo,
     heard,
     open(grant) {
@@ -149,26 +86,29 @@ async function client(label) {
 
 // "synced" follows "connected" once the first sync completes.
 const live = (view) => ["connected", "synced"].includes(view.session.provider.status);
-const grantFor = async (id) => (await (await fetch(`${API}/api/demo/grant/${id}`)).json()).grant;
 
 // --- run ---------------------------------------------------------------------
-console.log("building examples/demo...");
-execFileSync("cargo", ["build", "-q"], { cwd: app, stdio: "inherit", env: { ...process.env, CARGO_TARGET_DIR: TARGET } });
-const binary = path.join(TARGET, "debug", "yrby-laravel-demo");
-if (BACKEND === "postgres") psql("postgres", `CREATE DATABASE ${PG_DATABASE}`);
-execFileSync(binary, ["migrate"], { cwd: app, env: { ...process.env, ...env }, stdio: verbose ? "inherit" : "ignore" });
+await startApp();
 
 await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, async () => {
-  start("reverb", binary, ["reverb:start"], { cwd: app, env });
-  start("app", binary, [], { cwd: app, env });
-  await healthy(`${API}/up`);
-  await sleep(500);
+  // Who gets a grant is the app's decision.
+  const guest = new Tab();
+  await guest.fetch("/login");
+  check("a guest gets no grant (401)", (await guest.grant(1)).refused === 401);
+  const mallory = await new Tab().signIn("mallory@example.com");
+  check("someone on another team gets no grant (403)", (await mallory.grant(1)).refused === 403);
+  const refusal = await guest.fetch("/broadcasting/auth", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ socket_id: "1.2", channel_name: "private-yrby.0123456789abcdef0123456789abcdef" }),
+  });
+  check(`a guest can't join a document's channel (${refusal.status})`, [401, 403].includes(refusal.status));
 
-  const grant = await grantFor(1);
-  const a = await client("a");
-  const b = await client("b");
+  const a = await client("a", "ada@example.com");
+  const b = await client("b", "grace@example.com");
+  const grant = await a.tab.grant(1);
   const va = a.open(grant);
-  const vb = b.open(grant);
+  const vb = b.open(await b.tab.grant(1));
   await waitFor("both clients open the document", () => live(va) && live(vb));
 
   type(va, "hello");
@@ -221,7 +161,8 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   const vd = d.open(grant);
   await waitFor("a joiner after compaction loads the whole document", () => vd.text() === expected);
 
-  const other = (await client("other")).open(await grantFor(2));
+  const m = await client("mallory", "mallory@example.com");
+  const other = m.open(await m.tab.grant(2));
   await waitFor("another post's document opens empty", () => other.session.provider.status === "synced");
   check("documents stay apart", other.text() === "");
 
@@ -230,7 +171,7 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
 
   // LATENCY=1: time keystrokes between two clients on one document.
   if (process.env.LATENCY) {
-    const timing = await grantFor(3);
+    const timing = await a.tab.grant(3);
     const ta = (await client("ta")).open(timing);
     const tb = (await client("tb")).open(timing);
     await waitFor("the timing clients open", () => live(ta) && live(tb));

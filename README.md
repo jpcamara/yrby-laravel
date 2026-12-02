@@ -145,7 +145,7 @@ pub async fn grant(
 `grant_for(&record, name, seconds)` names the document after the record: the
 model's morph name, its id and the attribute, so `post/42/body`. It also
 records that binding, which is how the app finds the document later (see
-[Reading a record's document](#reading-a-records-document)). For a document
+[A record's documents](#a-records-documents)). For a document
 that belongs to no record, `yrby.grant(key, name, seconds)` takes any key.
 
 ### 6. Run the app and Reverb
@@ -223,37 +223,14 @@ If the app refuses the grant, it throws `GrantRefused` with the HTTP `status`
 installed beside it; `createLaravelConsumer` is the piece underneath, for
 using yrby-client's own API.
 
-### Reading a record's document
+### A record's documents
 
-Because `grant_for` binds the document to its record, the app can find it
-from Rust. The demo's posts page marks the posts someone has written in:
-
-```rust
-// src/handlers/posts.rs
-for post in &posts {
-    // The body lives in a yrby document bound to the post.
-    let written = yrby.state_for(post, "body").await?.is_some();
-    rows.push(json!({ "id": post.id, "title": post.title, "written": written }));
-}
-```
-
-| Call | Gives you |
-|---|---|
-| `yrby.state_for(&post, "body")` | The contents as one Yjs update, or `None`. Apply it to a `yrs::Doc` to read it. |
-| `yrby.document_for(&post, "body")` | The document's row: its id, key, and the record it's bound to. |
-| `yrby.forget(&post, "body")` | Deletes the document and every change stored for it. Call it when the record is deleted. |
-| `Yrby::key_for(&post, "body")` | The key, `post/42/body`. |
-
-The record's key has to be an integer for now.
-
-#### A polymorphic relationship to a record's documents
-
-The binding is stored in `y_documents` as `record_type`, `record_id` and
-`name`: the columns Laravel's polymorphic relationships use, with the
-model's own morph name in `record_type`. So your app can relate records to
-their documents the usual way. Laravel needs the list of parent models to do
-that, and only your app knows it, so you declare a small model over yrby's
-table:
+`grant_for` stores which record a document belongs to in `y_documents`, as
+`record_type`, `record_id` and `name`: the columns Laravel's polymorphic
+relationships use, with the model's own morph name in `record_type`. So you
+relate records to their documents the way you relate anything else. Laravel
+needs the list of parent models to do that, and only your app knows it, so
+you declare a small model over yrby's table:
 
 ```rust
 // src/models.rs
@@ -295,8 +272,15 @@ pub struct Document {
 let documents = post.documents().order_by(Document::id.asc()).get().await?;
 ```
 
-The model leaves out the document's contents on purpose, so loading a
-relationship never drags a snapshot along. Read contents with `state_for`.
+- **`name` is the attribute,** so a post with a `body` and a `summary` has
+  two documents.
+- **The model leaves the contents out on purpose,** so loading the
+  relationship never drags a snapshot along. To read a document's contents,
+  call `yrby.state_for(&post, "body")`, which gives one Yjs update to apply
+  to a `yrs::Doc`.
+- **When a record is deleted,** call `yrby.forget(&post, "body")` to delete
+  its document and the changes stored for it.
+- **The record's key has to be an integer** for now.
 
 ### Settings
 

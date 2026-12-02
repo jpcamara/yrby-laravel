@@ -38,7 +38,8 @@ impl ServiceProvider for Routes {
             route.document("/pages/{page}/body", "body", PagePolicy::edit);
         });
         app.routing().channels(|channel| {
-            channel.document("body", PagePolicy::edit);
+            // Every document a `route.document` has declared so far.
+            channel.documents();
         });
         app.migrations()
             .add(laravel::db::migrations!("tests/migrations"));
@@ -892,7 +893,7 @@ async fn the_document_route_checks_who_is_asking_on_every_request(app: Applicati
         .assert_status(404);
 }
 
-// `channel.document(name, ability)` is the whole channel.
+// `channel.documents()` registers the channel of every declared document.
 #[laravel::test(app = create_with_reverb)]
 async fn the_document_channel_lets_in_whoever_the_policy_allows(app: Application) {
     let (ada, mallory, page) = a_page().await;

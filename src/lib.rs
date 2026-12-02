@@ -5,9 +5,9 @@
 //! in your app, and the app relays them to everyone else through Reverb.
 //!
 //! Your app owns that route, one per document, and guards it the way it
-//! guards any other: with the session and a policy. Three lines set a
-//! document up: the model says it has documents, and the route and its
-//! channel each name the policy method that decides who may edit.
+//! guards any other: with the session and a policy. The model says it has
+//! documents, a route names the policy method that decides who may edit,
+//! and the app's channel list registers every document's channel at once:
 //!
 //! ```ignore
 //! // src/models.rs
@@ -16,17 +16,17 @@
 //! // src/routes/web.rs
 //! route.document("/posts/{post}/body", "body", PostPolicy::edit);
 //!
-//! // src/routes/channels.rs
-//! channel.document("body", PostPolicy::edit);
+//! // src/routes/channels.rs, once for the app
+//! channel.documents();
 //! ```
 //!
 //! [`DocumentRoutes::document`] registers the `POST` route. On every request
 //! it requires a signed-in user, finds the record with route model binding,
 //! checks the policy, and hands the request to [`Yrby::sync_for`]. So someone
 //! who loses access is refused on their next change. There are no tokens to
-//! issue, sign or expire. [`DocumentChannels::document`] registers the
-//! private channel the document's changes go out on
-//! (`yrby.post.{post}.body`), with the same check.
+//! issue, sign or expire. It also declares the private channel the
+//! document's changes go out on (`yrby.post.{post}.body`), with the same
+//! check, and [`DocumentChannels::documents`] registers each declared one.
 //!
 //! A route that needs more than one policy check is an ordinary handler:
 //!

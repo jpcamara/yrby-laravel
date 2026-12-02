@@ -1,0 +1,15 @@
+{% extends "layout" %}
+{% block title %}{{ title }}{% endblock %}
+{% block body %}
+<header>
+    <h1>{{ title }}</h1>
+    <span class="muted">{{ name }} · the React page</span>
+</header>
+<div id="root"
+     data-post-id="{{ post_id }}"
+     data-user-name="{{ name }}"
+     data-reverb-key="{{ reverb_key }}"
+     data-reverb-host="{{ reverb_host }}"
+     data-reverb-port="{{ reverb_port }}"></div>
+<script type="module" src="/build/react.js"></script>
+{% endblock %}

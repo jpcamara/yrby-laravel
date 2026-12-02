@@ -15,6 +15,7 @@ pub fn web(route: &mut Router) {
 
     route.get("/", posts::index);
     route.get("/posts/{post}", posts::show);
+    route.get("/posts/{post}/react", posts::show_react);
     // The post's body, as a yrby document. Every change comes through here,
     // so every change is checked against the session and the policy.
     route.document("/posts/{post}/body", "body", PostPolicy::edit);
@@ -24,7 +25,8 @@ pub fn web(route: &mut Router) {
 }
 
 pub fn channels(channel: &mut Channels) {
-    // The post's body broadcasts on `yrby.post.{post}.body`. Laravel checks
-    // the policy each time someone subscribes.
-    channel.document("body", PostPolicy::edit);
+    // The channel of every document a `route.document` declared above:
+    // here, `yrby.post.{post}.body`. Laravel checks the route's policy each
+    // time someone subscribes.
+    channel.documents();
 }

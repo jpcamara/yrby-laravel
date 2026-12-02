@@ -47,6 +47,27 @@ pub async fn show(
     ))
 }
 
+/// `GET /posts/{post}/react`: the same editor as a React component, the
+/// way a page is written in an app made with `laravel new`.
+pub async fn show_react(
+    user: Authenticated<User>,
+    post: Post,
+    reverb: Section<ReverbClient>,
+) -> laravel::Result<View> {
+    user.authorize(PostPolicy::edit, &post).await?;
+    Ok(view(
+        "post_react",
+        data! {
+            post_id => post.id,
+            title => &post.title,
+            name => &user.name,
+            reverb_key => &reverb.key,
+            reverb_host => &reverb.host,
+            reverb_port => reverb.port,
+        },
+    ))
+}
+
 /// `GET /posts/{post}/documents`: the yrby documents bound to this post,
 /// through the app's own polymorphic relationship (see `models::Document`).
 pub async fn documents(user: Authenticated<User>, post: Post) -> laravel::Result<Json<Value>> {

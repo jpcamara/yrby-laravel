@@ -39,12 +39,12 @@ who may edit, and holds no secret.
 ## 2. The app's route authorizes, and the key names the channel
 
 The app registers the route, so it is in the app's `web` group, behind the
-app's middleware:
+app's middleware. One more line, once, registers every document's channel:
 
 ```rust
 // examples/demo/src/routes.rs
 route.document("/posts/{post}/body", "body", PostPolicy::edit);
-channel.document("body", PostPolicy::edit);
+channel.documents();
 ```
 
 `route.document` is an extension trait on Laravel's `Router`. It registers
@@ -52,7 +52,7 @@ an ordinary `POST` handler, the one an app would otherwise write by hand,
 and returns the `Route`:
 
 ```rust
-// src/routes.rs
+// src/routes.rs, trimmed
 impl DocumentRoutes for Router {
     fn document<M, U, A, K>(&mut self, uri: &str, name: &'static str, ability: A) -> &mut Route
     where
@@ -61,9 +61,13 @@ impl DocumentRoutes for Router {
         A: for<'a> Ability<U, &'a M, K> + 'static,
         K: 'static,
     {
+        let registered = declare(&pattern::<M>(name), move |channels| {
+            channels.document::<M, U, A, K>(name, ability);
+        });
         self.post(
             uri,
             move |user: Authenticated<U>, Bound(record): Bound<M>, yrby: Inject<Yrby>, request: Request| async move {
+                // (refuses to run if the document's channel was never registered)
                 user.authorize(ability, &record).await?;
                 yrby.sync_for(&record, name, &request).await
             },
@@ -81,18 +85,33 @@ impl DocumentRoutes for Router {
 - **`user.authorize`** answers `403` when the policy says no.
 
 A package can't register a channel on its own: `routing.channels(...)`
-defines the one `/broadcasting/auth` route, and it belongs to the app. So
-`channel.document` is an extension trait on `Channels`, called from the
-app's own channel list:
+defines the one `/broadcasting/auth` route, and it belongs to the app. The
+router and the channel list are also built by separate callbacks that share
+nothing. So `route.document` writes down each document it declares, with a
+closure that knows how to register its channel, and `channel.documents()`,
+called from the app's own channel list, runs them:
 
 ```rust
-// src/routes.rs
+// src/routes.rs, trimmed
+struct Declared {
+    pattern: String,                                  // yrby.post.{post}.body
+    add: Arc<dyn Fn(&mut Channels) + Send + Sync>,
+    registered: Arc<AtomicBool>,
+}
+
+static DECLARED: Mutex<Vec<Declared>> = Mutex::new(Vec::new());
+
 impl DocumentChannels for Channels {
+    fn documents(&mut self) -> &mut Self {
+        for add in /* every declared document's */ {
+            add(self);
+        }
+        self
+    }
+
     fn document<M, U, A, K>(&mut self, name: &str, ability: A) -> &mut Self {
-        // The channel of `Yrby::key_for`'s key, with the record's id as the
-        // parameter route model binding looks for: `yrby.post.{post}.body`.
-        let part = |part: &str| Yrby::channel(part)["yrby.".len()..].to_string();
-        let pattern = format!("yrby.{}.{{{}}}.{}", part(M::META.morph), M::PARAMETER, part(name));
+        let pattern = pattern::<M>(name);
+        declare(&pattern, /* how to add it */).store(true, Ordering::Relaxed);
         self.private(&pattern, move |Bound(record): Bound<M>, user: Authenticated<U>| async move {
             user.can(ability, &record).await
         })
@@ -100,10 +119,24 @@ impl DocumentChannels for Channels {
 }
 ```
 
-A document's changes go out on a private channel named after its key, so the
-app can register a pattern for it and authorize subscribers with the record,
-as it does for any other channel. The name is no secret; the app's callback
-is what protects it.
+- **The list is for the process, not the app.** Laravel hands the two
+  callbacks nothing in common to hang it on. An app is one per process, so
+  this is the same thing, except in a test binary that builds several
+  different apps, where one app's `documents()` also registers channels
+  another app declared. Each is still guarded by its own policy.
+- **The order matters.** `documents()` registers what has been declared so
+  far, so `.web(..)` has to come before `.channels(..)` in `with_routing`,
+  as it does in a new app. Laravel runs the callbacks in that order.
+- **A route knows whether its channel exists.** Each handler holds its
+  document's `registered` flag and refuses to run while it is false, with a
+  message that says to add `channel.documents()`. Otherwise the mistake is
+  silent: what one person types is saved, and nobody else ever sees it.
+- **`channel.document(name, ability)`** registers one channel directly, for
+  a document whose route the app wrote itself.
+
+The channel is named after the document's key, so the app could also
+register the pattern by hand. The name is no secret; the policy check is
+what protects it.
 
 ```rust
 // src/lib.rs

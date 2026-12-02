@@ -3,17 +3,21 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild resources/js/editor.js --bundle --format=esm --target=es2022 --alias:yjs=./node_modules/yjs --alias:y-protocols=./node_modules/y-protocols --alias:lib0=./node_modules/lib0 --alias:yrby-client=./node_modules/yrby-client --outfile=public/build/editor.js --log-level=warning"
+    "build": "esbuild resources/js/editor.js resources/js/react.jsx --bundle --format=esm --target=es2022 --jsx=automatic --define:import.meta.env={} --alias:yjs=./node_modules/yjs --alias:y-protocols=./node_modules/y-protocols --alias:lib0=./node_modules/lib0 --alias:yrby-client=./node_modules/yrby-client --alias:react=./node_modules/react --alias:react-dom=./node_modules/react-dom --alias:@laravel/echo-react=./node_modules/@laravel/echo-react --outdir=public/build --log-level=warning"
   },
   "dependencies": {
+    "@laravel/echo-react": "^2.6.3",
     "@tiptap/core": "^3.35.1",
     "@tiptap/extension-collaboration": "^3.35.1",
     "@tiptap/extension-collaboration-caret": "^3.35.1",
     "@tiptap/pm": "^3.35.1",
+    "@tiptap/react": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
     "@tiptap/y-tiptap": "^3.3.1",
     "laravel-echo": "^2.6.3",
     "pusher-js": "^8.6.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
     "y-protocols": "^1.0.5",
     "yjs": "^13.6.0",
     "yrby-client": "^0.7.1",

@@ -7,12 +7,16 @@ before anyone else sees it, and Reverb carries it to the other editors.
 
 A document is a route in your app, guarded the way you guard any route: with
 the session and a policy. Every change goes through that check, and there
-are no tokens to issue or expire. Setting one up takes three lines:
+are no tokens to issue or expire. Once the package is installed, a document
+is two lines on the server and one in the page:
 
 ```rust
 impl Collaborative for Post {}                                    // the model
 route.document("/posts/{post}/body", "body", PostPolicy::edit);  // its route
-channel.document("body", PostPolicy::edit);                      // its channel
+```
+
+```tsx
+const { document } = useDocument(`/posts/${post.id}/body`, { user });
 ```
 
 Experimental. Laravel Rust is in beta, and this depends on `yrby-core` from a
@@ -83,8 +87,25 @@ pub fn configure() -> ApplicationBuilder {
 }
 ```
 
-The provider adds the `Yrby` service and a migration for two tables. It adds
-no routes and no channels: a document's are yours, in step 5.
+The provider adds the `Yrby` service and a migration for two tables.
+
+A new app already has a channel list, `src/routes/channels.rs`. Add one line
+to it, once, however many documents you end up with:
+
+```rust
+// src/routes/channels.rs
+use yrby_laravel::DocumentChannels;
+
+pub fn routes(channel: &mut Channels) {
+    channel.documents();
+}
+```
+
+Each document's changes go out on a private channel of its own, and this
+registers all of them. Laravel keeps one channel list per app and a package
+can't add to it, which is why the line is yours to write. If you forget it,
+a document's route answers with an error that says so, instead of saving
+what is typed and showing it to nobody.
 
 ### 4. Create the tables
 
@@ -94,7 +115,7 @@ laravel migrate        # or: cargo run -- migrate
 
 This creates `y_documents` and `y_document_updates`.
 
-### 5. Declare the document, its route and its channel
+### 5. Declare the document and its route
 
 Say which model has documents, and who may edit them. In the demo, a policy
 says everyone on a post's team may edit it:
@@ -114,26 +135,22 @@ impl PostPolicy {
 }
 ```
 
-Then give the post's body a route and a channel, each naming that policy
-method:
+Then give the post's body a route, naming that policy method:
 
 ```rust
-// src/routes/web.rs and src/routes/channels.rs in a new app
-use yrby_laravel::{DocumentChannels, DocumentRoutes};
+// src/routes/web.rs in a new app
+use yrby_laravel::DocumentRoutes;
 
-pub fn web(route: &mut Router) {
+pub fn routes(route: &mut Router) {
     route.document("/posts/{post}/body", "body", PostPolicy::edit);
-}
-
-pub fn channels(channel: &mut Channels) {
-    channel.document("body", PostPolicy::edit);
 }
 ```
 
 `route.document` registers `POST /posts/{post}/body`, which the browser sends
-every change to. `channel.document` registers the private channel those
-changes go out on, `yrby.post.{post}.body`. The model and the user type come
-from the policy method, so neither line names them.
+every change to. It also declares the document's private channel,
+`yrby.post.{post}.body`, with the same policy, and the `channel.documents()`
+from step 3 registers it. The model and the user type come from the policy
+method, so the line names neither.
 
 - **Every request is checked.** Opening the document and each change after
   it all come through the route, so they all meet the session, Laravel's
@@ -158,7 +175,7 @@ which is how the app finds the document later (see
 
 #### When one policy method isn't enough
 
-The two helpers are short for a handler and a channel callback you can write
+`route.document` is short for a handler and a channel callback you can write
 yourself, for a route that needs more than one check or a user from another
 guard:
 
@@ -232,58 +249,59 @@ import { configureEcho } from '@laravel/echo-react';
 configureEcho({ broadcaster: 'reverb', namespace: false });
 ```
 
-Then a page opens the document when it mounts and closes it when it leaves.
-This one binds a [Tiptap](https://tiptap.dev) editor:
+Then `useDocument` opens the document when a component mounts and closes it
+when the component leaves. It uses the Echo you just configured. This page
+binds a [Tiptap](https://tiptap.dev) editor:
 
 ```tsx
 // resources/js/pages/Post.tsx
-import { echo } from '@laravel/echo-react';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { useEffect, useState } from 'react';
-import { openDocument, type OpenDocument } from 'yrby-laravel';
+import type { OpenDocument } from 'yrby-laravel';
+import { useDocument } from 'yrby-laravel/react';
+
+type User = { name: string; color: string };
 
 export default function Post({ post, userName }: { post: { id: number }; userName: string }) {
-    const [opened, setOpened] = useState<OpenDocument | null>(null);
-    const [refused, setRefused] = useState<number | null>(null);
+    const user = { name: userName, color: '#2563eb' };
+    const { document, refused } = useDocument(`/posts/${post.id}/body`, { user });
 
-    useEffect(() => {
-        const document = openDocument(`/posts/${post.id}/body`, {
-            echo: echo(),
-            user: { name: userName, color: '#2563eb' },
-            // The app said no: stop the person typing into a document that won't save.
-            onRefused: setRefused,
-        });
-        setOpened(document);
-        return () => void document.close();
-    }, [post.id, userName]);
-
-    return opened && <Editor opened={opened} userName={userName} editable={!refused} />;
+    // `document` is null until it has caught up with the server.
+    return document && <Editor document={document} user={user} editable={!refused} />;
 }
 
-function Editor({ opened, userName, editable }: { opened: OpenDocument; userName: string; editable: boolean }) {
+function Editor({ document, user, editable }: { document: OpenDocument; user: User; editable: boolean }) {
     const editor = useEditor(
         {
             editable,
             extensions: [
                 // The document keeps its own history, so Tiptap's undo is turned off.
                 StarterKit.configure({ undoRedo: false }),
-                Collaboration.configure({ document: opened.doc }),
-                CollaborationCaret.configure({ provider: opened.provider, user: { name: userName, color: '#2563eb' } }),
+                Collaboration.configure({ document: document.doc }),
+                CollaborationCaret.configure({ provider: document.provider, user }),
             ],
         },
-        [opened],
+        [document],
     );
     return <EditorContent editor={editor} />;
 }
 ```
 
+- **`document`** is what `openDocument` gives back (see the table below),
+  once the document has caught up with the server. Waiting keeps an editor
+  from adding its own empty first paragraph on top of the stored one.
+- **`refused`** is the HTTP status if the app refused the document: `401`
+  for someone signed out, `403` for someone not allowed, `419` when the
+  session expired. Otherwise it is `null`.
+- **`user`** is who this person is, for everyone else's carets.
+
 This was tried in an app made from Laravel's skeleton
 ([laravel/rust](https://github.com/laravel/rust)): with steps 1 to 6 and
 these two files, two people edited a post together in real browsers, saw
-each other's carets, and got the text back from the database after a reload.
+each other's carets, kept syncing after the component was remounted, and
+got the text back from the database after a reload.
 
 #### Without React
 
@@ -499,6 +517,9 @@ The same things, said the Laravel way:
 
 | yrby-rails | yrby-laravel |
 |---|---|
+| `rails generate yrby:install` | `providers.add(YrbyServiceProvider)` and `channel.documents()`, once |
+| `<%= collaborative_document_tag @post, :body %>` | `route.document("/posts/{post}/body", "body", PostPolicy::edit)` and `useDocument(url)` in the page |
+| `import "yrby-client/element"` and a `yrby:synced` listener | `useDocument` gives the document once it has synced |
 | `include Y::Collaborative` | `impl Collaborative for Post {}` |
 | `has_collaborative_document :body, encrypted: true` | `DocumentOptions::new("body").encrypted()` in the model's `DOCUMENTS` |
 | A signed grant in the page, checked by the channel's `authorized?` | No grant. `route.document(...)` checks the session and the policy on every change |
@@ -528,6 +549,9 @@ another (the password is `password`), and open "Team notes" in both.
 "Add a note from the server" makes the app itself write a paragraph into the
 post, with `yrby.edit`. It appears in every open editor.
 
+`/posts/1/react` is the same editor as a React component using
+`useDocument`, the way a page is written in an app made with `laravel new`.
+
 To see the check on every change, move Grace to the other team while her
 page is open (`UPDATE users SET team_id = 2 WHERE email = 'grace@example.com'`).
 Her next keystroke is refused and her page says so.
@@ -539,6 +563,8 @@ Her next keystroke is refused and her page says so.
   - a guest is sent to the login page, and lands on the post after signing in;
   - two people see each other's typing, carets and names;
   - a change the server makes with `yrby.edit` appears in both editors;
+  - a React page using `useDocument` syncs with a plain one, and keeps
+    syncing after its component is remounted;
   - a reload brings the document back from the database;
   - someone taken off the team mid-session has their next keystroke refused,
     their page says so, and nobody else receives it;
@@ -551,7 +577,7 @@ Her next keystroke is refused and her page says so.
   that a document is bound to its post, and that the app's polymorphic
   relationship finds it.
 - **The Rust tests** (`cargo test`) cover the package on its own, on all four
-  databases: what `route.document` and `channel.document` answer a guest,
+  databases: what `route.document` and `channel.documents()` answer a guest,
   someone the policy refuses and someone it allows; server edits; one model
   encrypted beside one that isn't; compaction; and the storage rules.
 - **Both end-to-end tests** run in CI on SQLite and Postgres, using the built binary's

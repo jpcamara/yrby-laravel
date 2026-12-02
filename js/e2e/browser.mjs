@@ -88,6 +88,29 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
   check(`the posts page knows which post has been written in (${drafts.length})`,
     drafts.length === 1 && drafts[0].includes("Team notes"));
 
+  // The same editor as a React component using useDocument, the way a page
+  // is written in an app made with `laravel new`. Ada opens another post
+  // there, and Grace opens it in the plain page.
+  const react = await ada.context().newPage();
+  react.on("pageerror", (error) => errors.push(`Ada's React page: ${error.message}`));
+  await react.goto(`${APP}/posts/3/react`);
+  await waitFor("the React page opens the document with useDocument", synced(react));
+  const plain = await grace.context().newPage();
+  await plain.goto(`${APP}/posts/3`);
+  await waitFor("Grace opens the same post in the plain page", synced(plain));
+  await typeInto(react, "From React.");
+  await waitFor("Grace sees what Ada types in the React page", async () => (await editorText(plain)) === "From React.");
+  // Remounting the component closes the document and opens it again.
+  await react.click("#remount");
+  await waitFor("after a remount the React page has the text again",
+    async () => (await status(react)) === "synced" && (await editorText(react)) === "From React.");
+  await typeInto(plain, " And back.");
+  await waitFor("and still receives changes", async () => (await editorText(react)) === "From React. And back.");
+  await typeInto(react, " Still here.");
+  await waitFor("and still sends them", async () => (await editorText(plain)).includes("Still here."));
+  await react.close();
+  await plain.close();
+
   // Grace is taken off the team while her page is open. Every change goes
   // through the policy, so her next one is refused.
   exec("UPDATE users SET team_id = 2 WHERE email = 'grace@example.com'");

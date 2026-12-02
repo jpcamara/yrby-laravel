@@ -4765,7 +4765,7 @@ dependencies = [
 [[package]]
 name = "yrby-core"
 version = "0.1.0"
-source = "git+https://github.com/jpcamara/yrby?branch=feat%2Fyrby-core#8f5e4417e3698dc16248189223b5b8f5f6eedeab"
+source = "git+https://github.com/jpcamara/yrby?branch=feat%2Fyrby-core#339927ed99b8530a7a8e38171c67c826aec22ffb"
 dependencies = [
  "async-trait",
  "base64 0.23.1",

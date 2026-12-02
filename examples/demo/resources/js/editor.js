@@ -1,7 +1,6 @@
-// The editor page. Sign-in already happened on the server, so this sets up
-// Echo, opens the post's document, and hands it to an editor.
-import Echo from "laravel-echo";
-import Pusher from "pusher-js";
+// The editor page. Sign-in already happened on the server, so this opens the
+// post's document and hands it to an editor. There is no Echo to set up:
+// the document's route says where the app's Reverb server is.
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Collaboration from "@tiptap/extension-collaboration";
@@ -9,19 +8,9 @@ import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { openDocument } from "yrby-laravel";
 
 const element = document.querySelector("#editor");
-const { postId, userName, reverbKey, reverbHost, reverbPort } = element.dataset;
+const { postId, userName } = element.dataset;
 const status = document.querySelector("#status");
 const people = document.querySelector("#people");
-
-const echo = new Echo({
-  broadcaster: "reverb",
-  key: reverbKey,
-  wsHost: reverbHost,
-  wsPort: Number(reverbPort),
-  forceTLS: false,
-  enabledTransports: ["ws"],
-  Pusher,
-});
 
 // Who this person is, for everyone else's carets and "here now" lists.
 const colors = ["#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed"];
@@ -32,7 +21,6 @@ const user = { name: userName, color: colors[userName.length % colors.length] };
 // document stops syncing and the page says so.
 let refused = null;
 const { doc, provider, awareness, session } = openDocument(`/posts/${postId}/body`, {
-  echo,
   user,
   onRefused(httpStatus) {
     refused = httpStatus;

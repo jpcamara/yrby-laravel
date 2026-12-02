@@ -1,12 +1,12 @@
-// useDocument: openDocument for a React component, in a new Laravel Rust
-// app's own setup (Inertia, React, and Echo from @laravel/echo-react).
+// useDocument: openDocument for a React component, which is what a page is
+// in a new Laravel Rust app (Inertia and React).
 //
 //   const { document, refused } = useDocument(`/posts/${post.id}/body`, { user });
 //   return document && <Editor document={document} editable={!refused} />;
 //
 // It opens the document when the component mounts and closes it when the
-// component leaves, and uses the Echo that `configureEcho` set up.
-import { echo as configuredEcho } from "@laravel/echo-react";
+// component leaves. There is no Echo to set up: the document's route says
+// where the app's Reverb server is.
 import { useEffect, useRef, useState } from "react";
 import { openDocument } from "./open.js";
 import type { OpenDocument, OpenDocumentOptions } from "./open.js";
@@ -48,7 +48,6 @@ export function useDocument(url: string, options: UseDocumentOptions = {}): Used
     setRefused(null);
     const opened = openDocument(url, {
       ...latest.current,
-      echo: latest.current.echo ?? configuredEcho(),
       onRefused: (status) => current && setRefused(status),
     });
     // An editor attached before the server's copy arrives can add its own

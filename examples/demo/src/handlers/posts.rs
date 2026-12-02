@@ -1,4 +1,3 @@
-use laravel::config::Section;
 use laravel::container::Inject;
 use laravel::prelude::*;
 use laravel::view::View;
@@ -6,7 +5,6 @@ use serde_json::{Value, json};
 use yrby_laravel::Yrby;
 use yrby_laravel::yrs::{Transact, XmlElementPrelim, XmlFragment, XmlTextPrelim};
 
-use crate::config::ReverbClient;
 use crate::models::{Document, Post, PostPolicy, User};
 
 /// `GET /`: the posts the signed-in user's team can edit, and which of them
@@ -28,11 +26,7 @@ pub async fn index(user: Authenticated<User>, yrby: Inject<Yrby>) -> laravel::Re
 }
 
 /// `GET /posts/{post}`: the editor page.
-pub async fn show(
-    user: Authenticated<User>,
-    post: Post,
-    reverb: Section<ReverbClient>,
-) -> laravel::Result<View> {
+pub async fn show(user: Authenticated<User>, post: Post) -> laravel::Result<View> {
     user.authorize(PostPolicy::edit, &post).await?;
     Ok(view(
         "post",
@@ -40,20 +34,13 @@ pub async fn show(
             post_id => post.id,
             title => &post.title,
             name => &user.name,
-            reverb_key => &reverb.key,
-            reverb_host => &reverb.host,
-            reverb_port => reverb.port,
         },
     ))
 }
 
 /// `GET /posts/{post}/react`: the same editor as a React component, the
 /// way a page is written in an app made with `laravel new`.
-pub async fn show_react(
-    user: Authenticated<User>,
-    post: Post,
-    reverb: Section<ReverbClient>,
-) -> laravel::Result<View> {
+pub async fn show_react(user: Authenticated<User>, post: Post) -> laravel::Result<View> {
     user.authorize(PostPolicy::edit, &post).await?;
     Ok(view(
         "post_react",
@@ -61,9 +48,6 @@ pub async fn show_react(
             post_id => post.id,
             title => &post.title,
             name => &user.name,
-            reverb_key => &reverb.key,
-            reverb_host => &reverb.host,
-            reverb_port => reverb.port,
         },
     ))
 }

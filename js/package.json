@@ -1,7 +1,7 @@
 {
   "name": "yrby-laravel",
   "version": "0.0.1",
-  "description": "The browser side of yrby-laravel: collaborative Yjs documents over Laravel Echo and Reverb, with a React hook",
+  "description": "The browser side of yrby-laravel: collaborative Yjs documents for Laravel Rust over Reverb, with a React hook",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -32,16 +32,12 @@
     "e2e:browser": "node --no-warnings e2e/browser.mjs"
   },
   "peerDependencies": {
-    "@laravel/echo-react": ">=2",
     "react": ">=18",
     "yrby-client": ">=0.7.0"
   },
   "devDependencies": {
-    "@laravel/echo-react": "^2.6.3",
     "@types/react": "^19.3.3",
-    "laravel-echo": "^2.6.3",
     "playwright": "^1.65.2",
-    "pusher-js": "^8.6.0",
     "react": "^19.3.1",
     "typescript": "^5.6.0",
     "y-protocols": "^1.0.5",
@@ -51,9 +47,10 @@
   "peerDependenciesMeta": {
     "react": {
       "optional": true
-    },
-    "@laravel/echo-react": {
-      "optional": true
     }
+  },
+  "dependencies": {
+    "laravel-echo": "^2.6.3",
+    "pusher-js": "^8.6.0"
   }
 }

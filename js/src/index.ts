@@ -4,4 +4,4 @@
 export { openDocument } from "./open.js";
 export type { OpenDocument, OpenDocumentOptions } from "./open.js";
 export { createLaravelConsumer } from "./consumer.js";
-export type { LaravelConsumerOptions, EchoLike, EchoChannelLike } from "./consumer.js";
+export type { LaravelConsumerOptions, EchoLike, EchoChannelLike, ReverbConnection, ChannelAuthorizer } from "./consumer.js";

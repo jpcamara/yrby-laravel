@@ -6,8 +6,8 @@
 //!
 //! Your app owns that route, one per document, and guards it the way it
 //! guards any other: with the session and a policy. The model says it has
-//! documents, a route names the policy method that decides who may edit,
-//! and the app's channel list registers every document's channel at once:
+//! documents, and a route names the policy method that decides who may
+//! edit. That is all the server code a document needs:
 //!
 //! ```ignore
 //! // src/models.rs
@@ -15,18 +15,13 @@
 //!
 //! // src/routes/web.rs
 //! route.document("/posts/{post}/body", "body", PostPolicy::edit);
-//!
-//! // src/routes/channels.rs, once for the app
-//! channel.documents();
 //! ```
 //!
 //! [`DocumentRoutes::document`] registers the `POST` route. On every request
 //! it requires a signed-in user, finds the record with route model binding,
 //! checks the policy, and hands the request to [`Yrby::sync_for`]. So someone
 //! who loses access is refused on their next change. There are no tokens to
-//! issue, sign or expire. It also declares the private channel the
-//! document's changes go out on (`yrby.post.{post}.body`), with the same
-//! check, and [`DocumentChannels::documents`] registers each declared one.
+//! issue, sign or expire.
 //!
 //! A route that needs more than one policy check is an ordinary handler:
 //!
@@ -43,10 +38,14 @@
 //! }
 //! ```
 //!
-//! The browser sends the route two kinds of request:
+//! The browser sends the route three kinds of request:
 //!
-//! - `{"op": "open"}` is answered with `{channel, handshake}`: the private
-//!   channel to listen on, and the server's SyncStep1.
+//! - `{"op": "open"}` is answered with `{channel, handshake, reverb}`: the
+//!   private channel to listen on, the server's SyncStep1, and where the
+//!   app's Reverb server is, so the page needs no Echo setup of its own.
+//! - `{"op": "subscribe", "socket_id": ...}` signs the page's subscription
+//!   to that channel. It is this route that lets someone listen, with the
+//!   same check that lets them write, so the app registers no channel.
 //! - `{"op": "message", "data": {update, id}}` handles one yrby message. It
 //!   stores a change, broadcasts it to the channel as an `update` event,
 //!   leaving out the socket named in `X-Socket-ID`, and answers the messages
@@ -75,6 +74,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use hmac::{Hmac, KeyInit, Mac};
 use laravel::broadcast;
 use laravel::config::{Config, Env, Section};
 use laravel::container::Registrar;
@@ -83,6 +83,7 @@ use laravel::model::Model;
 use laravel::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::Sha256;
 use yrby_core::engine::{DocumentAuthorizer, DocumentEngine, EngineError, Identity, Relay};
 use yrby_core::store::DocumentStore;
 use yrby_core::yrs::sync::{Message, SyncMessage};
@@ -90,7 +91,7 @@ use yrby_core::yrs::updates::decoder::Decode;
 use yrby_core::yrs::updates::encoder::Encode;
 use yrby_core::yrs::{Doc, Transact, Update};
 
-pub use routes::{DocumentChannels, DocumentRoutes};
+pub use routes::DocumentRoutes;
 pub use store::{DatabaseStore, Document};
 /// The `yrs` this package reads and writes documents with. Use it for the
 /// document [`Yrby::edit`] and [`Yrby::y_doc_for`] hand you, so your app and
@@ -272,7 +273,42 @@ impl Yrby {
                 Ok(Json(json!({
                     "channel": channel,
                     "handshake": opened.handshake,
+                    "reverb": reverb().as_ref().map(browser_connection),
                 })))
+            }
+            // The browser's socket asks to join the document's channel.
+            // The route has already checked the session and the policy, so
+            // sign the subscription, as Laravel's /broadcasting/auth does
+            // for a channel in the app's own list.
+            SyncRequest::Subscribe { socket_id } => {
+                // Pusher's socket ids are two numbers and a dot. Nothing
+                // else may go into what gets signed.
+                let valid = socket_id.len() <= 200
+                    && socket_id.split_once('.').is_some_and(|(left, right)| {
+                        !left.is_empty()
+                            && !right.is_empty()
+                            && (left.bytes().chain(right.bytes())).all(|byte| byte.is_ascii_digit())
+                    });
+                if !valid {
+                    return Err(laravel::abort(400));
+                }
+                let settings = reverb().ok_or_else(|| {
+                    laravel::abort_with(
+                        409,
+                        "yrby-laravel: BROADCAST_CONNECTION isn't `reverb`, so there is no channel to join.",
+                    )
+                })?;
+                // The Pusher protocol's proof that the app let this socket
+                // into this channel: the app key, and the socket and channel
+                // signed with the app secret.
+                let channel = format!("private-{}", Yrby::channel(key));
+                let mut mac = Hmac::<Sha256>::new_from_slice(settings.secret.as_bytes())
+                    .expect("HMAC accepts keys of any length");
+                mac.update(format!("{socket_id}:{channel}").as_bytes());
+                let signature = hex::encode(mac.finalize().into_bytes());
+                Ok(Json(
+                    json!({ "auth": format!("{}:{signature}", settings.key) }),
+                ))
             }
             SyncRequest::Message { data } => {
                 let replies = engine.receive(key, &data).await.map_err(plain)?;
@@ -512,6 +548,41 @@ impl DocumentAuthorizer for Authorized {
 enum SyncRequest {
     Open,
     Message { data: Value },
+    Subscribe { socket_id: String },
+}
+
+/// The app's Reverb connection, if broadcasting goes to Reverb.
+fn reverb() -> Option<laravel::config::broadcasting::Reverb> {
+    let config = laravel::config();
+    let broadcasting = &config.broadcasting;
+    match broadcasting.connections.get(&broadcasting.default) {
+        Some(laravel::config::broadcasting::ConnectionConfig::Reverb(settings)) => {
+            Some(settings.clone())
+        }
+        _ => None,
+    }
+}
+
+/// What a browser needs to connect to Reverb: the public key and where the
+/// server is. Never the secret. The page needs no Echo setup of its own.
+fn browser_connection(settings: &laravel::config::broadcasting::Reverb) -> Value {
+    let (scheme, rest) = settings
+        .endpoint
+        .split_once("://")
+        .unwrap_or(("http", settings.endpoint.as_str()));
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => {
+            (host, port.parse::<u16>().ok())
+        }
+        _ => (authority, None),
+    };
+    json!({
+        "key": settings.key,
+        "host": host,
+        "port": port.unwrap_or(if scheme == "https" { 443 } else { 80 }),
+        "scheme": scheme,
+    })
 }
 
 fn plain(error: impl std::fmt::Display) -> laravel::Error {

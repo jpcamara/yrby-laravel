@@ -5,7 +5,7 @@
 //     -> HTTP: examples/demo (yrby-laravel) -> y_documents + y_document_updates
 //     <- Reverb (the app's own `reverb:start`), Pusher protocol
 //
-// Each client has its own Echo, so its own WebSocket, the way two browser tabs
+// Each client has its own connection to Reverb, the way two browser tabs
 // would. e2e/browser.mjs covers the same app from real browser pages. Needs
 // cargo (the repo's rust-toolchain.toml picks Rust 1.99), and sqlite3 or a
 // Postgres with psql on PATH. Run from js/ after `npm run build`:
@@ -27,64 +27,57 @@ const DOCUMENT = documentId(1);
 
 // --- clients -----------------------------------------------------------------
 const clients = [];
-// Each client is a browser tab signed in as `email`. Echo's channel
-// authorization and the document's requests send that tab's session cookie
-// and CSRF token.
+// Each client is a browser tab signed in as `email`: the document's requests
+// send that tab's session cookie and CSRF token. The package connects to
+// Reverb itself. `connect` is only here so the test can reach that
+// connection, to count what it hears and to drop its socket.
 async function client(label, email = "ada@example.com") {
   const tab = await new Tab().signIn(email);
-  const echo = new Echo({
-    broadcaster: "reverb",
-    key: REVERB_KEY,
-    wsHost: "127.0.0.1",
-    wsPort: WS_PORT,
-    forceTLS: false,
-    enabledTransports: ["ws"],
-    Pusher,
-    authorizer: (channel) => ({
-      authorize: (socketId, callback) => {
-        tab.fetch("/broadcasting/auth", {
-          method: "POST",
-          headers: { "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify({ socket_id: socketId, channel_name: channel.name }),
-        })
-          .then(async (response) => {
-            if (!response.ok) throw new Error(`auth ${response.status}: ${await response.text()}`);
-            callback(null, await response.json());
-          })
-          .catch((error) => callback(error, null));
-      },
-    }),
-  });
   // Count the relayed updates this client hears, to check it never hears its own.
   const heard = { updates: 0 };
-  const counted = {
-    private: (name) => {
-      const channel = echo.private(name);
-      const listen = channel.listen.bind(channel);
-      channel.listen = (event, callback) => listen(event, (data) => { heard.updates++; callback(data); });
-      return channel;
-    },
-    leave: (name) => echo.leave(name),
-    socketId: () => echo.socketId(),
-    connector: echo.connector,
+  const connect = (reverb, authorizer) => {
+    const echo = new Echo({
+      broadcaster: "reverb",
+      key: reverb.key,
+      wsHost: reverb.host,
+      wsPort: reverb.port,
+      forceTLS: false,
+      enabledTransports: ["ws"],
+      Pusher,
+      authorizer,
+    });
+    self.echo = echo;
+    if (verbose) echo.connector.pusher.connection.bind("state_change", (s) => console.log(label, s.previous, "->", s.current));
+    return {
+      private: (name) => {
+        const channel = echo.private(name);
+        const listen = channel.listen.bind(channel);
+        channel.listen = (event, callback) => listen(event, (data) => { heard.updates++; callback(data); });
+        return channel;
+      },
+      leave: (name) => echo.leave(name),
+      socketId: () => echo.socketId(),
+      connector: echo.connector,
+    };
   };
+  // One function per client: openDocument keeps one Reverb connection per `fetch`.
+  const fetch = (url, init) => tab.fetch(url, init);
   const self = {
     label,
     tab,
-    echo,
+    echo: null,
     heard,
     // Open a post's body, as the editor page does.
     open(post) {
       const view = { refused: null };
       const { lease, session } = openDocument(`/posts/${post}/body`, {
-        echo: counted,
-        fetch: (url, init) => tab.fetch(url, init),
+        connect,
+        fetch,
         onRefused: (status) => { view.refused = status; },
       });
       return Object.assign(view, { lease, session, text: () => session.doc.getText("content").toString() });
     },
   };
-  if (verbose) echo.connector.pusher.connection.bind("state_change", (s) => console.log(label, s.previous, "->", s.current));
   clients.push(self);
   return self;
 }
@@ -105,11 +98,17 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   check("her own team's post opens (200)", (await mallory.open(2)) === 200);
   const forged = await mallory.open(2, { "x-xsrf-token": "forged" });
   check(`a request without Laravel's CSRF token is refused (${forged})`, forged === 419);
-  // So is who may listen: the channel is named after the post, and the app's
-  // callback for it checks the same policy.
+  // So is who may listen: a socket joins a post's channel by asking the
+  // post's route, which checks the same policy.
   const guestJoin = await guest.join(1);
-  check(`a guest can't join the post's channel (${guestJoin})`, [401, 403].includes(guestJoin));
+  check(`a guest can't join the post's channel (${guestJoin})`, guestJoin === 401);
   check("someone on another team can't join it, even knowing its name (403)", (await mallory.join(1)) === 403);
+  check("her own team's channel she may join (200)", (await mallory.join(2)) === 200);
+  // The app registers no channel of its own, so Laravel's channel endpoint
+  // lets nobody into a document's channel.
+  const ada = await new Tab().signIn("ada@example.com");
+  const sideDoor = await ada.joinThroughLaravel(1);
+  check(`Laravel's own channel endpoint lets nobody into a document's channel, not even its editor (${sideDoor})`, [403, 404].includes(sideDoor));
 
   const a = await client("a", "ada@example.com");
   const b = await client("b", "grace@example.com");
@@ -209,5 +208,5 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   check("she can't open the document again (403)", (await b.tab.open(1)) === 403);
   check("and can't rejoin the post's channel (403)", (await b.tab.join(1)) === 403);
 
-  for (const c of clients) c.echo.disconnect();
+  for (const c of clients) c.echo?.disconnect();
 });

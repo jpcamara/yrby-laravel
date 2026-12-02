@@ -1,20 +1,24 @@
 // A CableConsumer for Laravel Rust apps that run yrby-laravel. Reverb speaks
 // the Pusher protocol, where the server never sees what a client sends over
 // its socket, so changes go to the app over HTTP and come back to everyone
-// else through Reverb:
-//
-//   import Echo from "laravel-echo";
-//   const echo = new Echo({ broadcaster: "reverb", ... });
-//   const consumer = createLaravelConsumer({ echo });
-//   new ActionCableProvider(doc, consumer, "yrby", { url: "/posts/42/body" });
+// else through Reverb.
 //
 // A document is a route in the app, which the app guards with its session and
-// a policy on every request. Opening one POSTs {op: "open"} to that route,
-// which answers with a private channel and the server's SyncStep1. Each
-// message the provider sends is POSTed there as {op: "message", data}, with
-// Echo's socket id, so the app relays it to everyone but this tab; the
-// response holds the replies for this tab (a sync reply or an ack). Awareness
-// goes peer to peer as a whisper.
+// a policy on every request. Everything goes through that route:
+//
+// - {op: "open"} answers the document's private channel, the server's
+//   SyncStep1, and where the app's Reverb server is. The first open connects
+//   to Reverb with that, so the page sets up no Echo of its own.
+// - {op: "subscribe", socket_id} signs this socket's subscription to the
+//   channel. The route decides who may listen, with the check that decides
+//   who may write, so the app registers no channel either.
+// - {op: "message", data} carries each message the provider sends, with the
+//   socket's id, so the app relays it to everyone but this tab. The response
+//   holds the replies for this tab (a sync reply or an ack).
+//
+// Awareness goes peer to peer as a whisper.
+import Echo from "laravel-echo";
+import Pusher from "pusher-js";
 import type { CableConsumer, CableSubscription } from "yrby-client";
 
 /** The slice of a Laravel Echo instance this consumer uses. */
@@ -23,9 +27,8 @@ export interface EchoLike {
   leave(channel: string): void;
   socketId(): string | undefined;
   /**
-   * Echo's connector. With Reverb or Pusher it holds the pusher-js client,
-   * whose connection state this watches. Typed loosely so that every Echo
-   * fits, including the one `echo()` from `@laravel/echo-react` returns.
+   * Echo's connector. With Reverb it holds the pusher-js client, whose
+   * connection state this watches.
    */
   connector?: unknown;
 }
@@ -48,8 +51,23 @@ export interface EchoChannelLike {
   error(callback: (error: unknown) => void): EchoChannelLike;
 }
 
+/** Where the app's Reverb server is, as the document's route reports it. */
+export interface ReverbConnection {
+  key: string;
+  host: string;
+  port: number;
+  scheme: string;
+}
+
+/**
+ * Signs a socket's subscription to a channel, by asking the document's route.
+ * It has the shape of Echo's `authorizer` option.
+ */
+export type ChannelAuthorizer = (channel: { name: string }) => {
+  authorize(socketId: string, callback: (error: Error | null, auth: unknown) => void): void;
+};
+
 export interface LaravelConsumerOptions {
-  echo: EchoLike;
   /** Extra headers for the requests to a document's route. */
   headers?: Record<string, string>;
   fetch?: typeof fetch;
@@ -59,6 +77,12 @@ export interface LaravelConsumerOptions {
    * session expired. The document stops syncing.
    */
   onRefused?(url: string, status: number): void;
+  /**
+   * Build the connection to Reverb yourself. By default this makes a Laravel
+   * Echo from `reverb`. Whatever you build has to use `authorizer` for its
+   * private channels.
+   */
+  connect?(reverb: ReverbConnection, authorizer: ChannelAuthorizer): EchoLike;
 }
 
 interface Handlers {
@@ -74,18 +98,66 @@ const UPDATE_PART_EVENT = ".update-part";
 const AWARENESS_WHISPER = "yrby-awareness";
 const RETRY_DELAYS_MS = [500, 1_000, 2_000, 5_000, 10_000];
 
-export function createLaravelConsumer(opts: LaravelConsumerOptions): CableConsumer {
+export function createLaravelConsumer(opts: LaravelConsumerOptions = {}): CableConsumer {
+  const connection = new Connection(opts);
   return {
     subscriptions: {
       create(identifier: string | object, handlers: Handlers = {}): CableSubscription {
         // yrby-client's sessions call whatever opens a document its "grant".
         // Here that is the document's URL.
         const params = (typeof identifier === "string" ? {} : identifier) as { url?: string; grant?: string };
-        return new LaravelSubscription(opts, params.url ?? params.grant ?? "", handlers);
+        return new LaravelSubscription(opts, connection, params.url ?? params.grant ?? "", handlers);
       },
     },
   };
 }
+
+// One connection to Reverb for every document a consumer opens, made when
+// the first document's route says where Reverb is.
+class Connection {
+  echo: EchoLike | null = null;
+  // Who to ask when Reverb wants a channel subscription signed.
+  readonly #channels = new Map<string, LaravelSubscription>();
+
+  constructor(private readonly opts: LaravelConsumerOptions) {}
+
+  open(reverb: ReverbConnection): EchoLike {
+    if (this.echo) return this.echo;
+    const authorizer: ChannelAuthorizer = (channel) => ({
+      authorize: (socketId, callback) => {
+        const subscription = this.#channels.get(channel.name);
+        if (!subscription) return callback(new Error(`yrby-laravel: no open document for ${channel.name}`), null);
+        subscription.authorize(socketId).then((auth) => callback(null, auth), (error) => callback(error, null));
+      },
+    });
+    this.echo = this.opts.connect?.(reverb, authorizer) ?? new Echo({
+      broadcaster: "reverb",
+      key: reverb.key,
+      wsHost: reverb.host,
+      wsPort: reverb.port,
+      wssPort: reverb.port,
+      forceTLS: reverb.scheme === "https",
+      enabledTransports: ["ws", "wss"],
+      Pusher,
+      authorizer,
+    } as ConstructorParameters<typeof Echo>[0]) as unknown as EchoLike;
+    return this.echo;
+  }
+
+  join(channel: string, subscription: LaravelSubscription): void {
+    this.#channels.set(`private-${channel}`, subscription);
+  }
+
+  /** Leave `channel`, unless a newer subscription has taken it over. */
+  leave(channel: string, subscription: LaravelSubscription): void {
+    if (this.#channels.get(`private-${channel}`) !== subscription) return;
+    this.#channels.delete(`private-${channel}`);
+    this.echo?.leave(channel);
+  }
+}
+
+// Said once: a page with several documents shouldn't repeat it for each.
+let warnedAboutReverb = false;
 
 class RefusedError extends Error {
   constructor(readonly status: number) {
@@ -119,14 +191,26 @@ class LaravelSubscription implements CableSubscription {
   #parts = new Map<string, string[]>();
   readonly #fetch: typeof fetch;
 
+  #watching: PusherConnection | undefined;
+
   constructor(
     private readonly opts: LaravelConsumerOptions,
+    private readonly connection: Connection,
     private readonly url: string,
     private readonly handlers: Handlers,
   ) {
     this.#fetch = opts.fetch ?? fetch.bind(globalThis);
-    connectionOf(opts.echo)?.bind("state_change", this.#onStateChange);
     void this.#open();
+  }
+
+  /** Reverb asks for this socket's subscription to be signed: ask the route. */
+  async authorize(socketId: string): Promise<unknown> {
+    try {
+      return await this.#post({ op: "subscribe", socket_id: socketId });
+    } catch (error) {
+      if (error instanceof RefusedError) this.#refused(error.status);
+      throw error;
+    }
   }
 
   send(data: unknown): void {
@@ -150,8 +234,8 @@ class LaravelSubscription implements CableSubscription {
     if (this.#stopped) return;
     this.#stopped = true;
     clearTimeout(this.#retryTimer);
-    connectionOf(this.opts.echo)?.unbind("state_change", this.#onStateChange);
-    if (this.#channel) this.opts.echo.leave(this.#channel);
+    this.#watching?.unbind("state_change", this.#onStateChange);
+    if (this.#channel) this.connection.leave(this.#channel, this);
   }
 
   // The app said no: this person signed out, lost access, or their session
@@ -174,7 +258,7 @@ class LaravelSubscription implements CableSubscription {
 
   async #open(): Promise<void> {
     if (this.#stopped) return;
-    let opened: { channel: string; handshake: unknown };
+    let opened: { channel: string; handshake: unknown; reverb: ReverbConnection | null };
     try {
       opened = await this.#post({ op: "open" });
     } catch (error) {
@@ -184,10 +268,27 @@ class LaravelSubscription implements CableSubscription {
       return;
     }
     if (this.#stopped) return;
+    if (!opened.reverb) {
+      // A new Laravel app starts with BROADCAST_CONNECTION=log. The document
+      // still loads and saves, so let the editor work, and say what is
+      // missing: there is nowhere to hear anyone else from.
+      if (!warnedAboutReverb) {
+        warnedAboutReverb = true;
+        console.error("yrby-laravel: the app's BROADCAST_CONNECTION isn't \"reverb\", so changes are saved but never reach other people. Set it in .env, with the REVERB_APP_* values, and run `laravel reverb:start`.");
+      }
+      this.#ready(opened.handshake);
+      return;
+    }
+    const echo = this.connection.open(opened.reverb);
+    if (!this.#watching) {
+      this.#watching = connectionOf(echo);
+      this.#watching?.bind("state_change", this.#onStateChange);
+    }
     if (this.#channel !== opened.channel) {
-      if (this.#channel) this.opts.echo.leave(this.#channel);
+      if (this.#channel) this.connection.leave(this.#channel, this);
       this.#channel = opened.channel;
-      this.#echoChannel = this.opts.echo
+      this.connection.join(opened.channel, this);
+      this.#echoChannel = echo
         .private(opened.channel)
         .listen(UPDATE_EVENT, (message) => { if (!this.#stopped) this.handlers.received?.(message); })
         .listen(UPDATE_PART_EVENT, (part) => this.#part(part as UpdatePart))
@@ -236,8 +337,8 @@ class LaravelSubscription implements CableSubscription {
     this.#retryTimer = setTimeout(() => void this.#open(), delay);
   }
 
-  async #post(body: { op: "open" } | { op: "message"; data: unknown }): Promise<any> {
-    const socket = this.opts.echo.socketId();
+  async #post(body: { op: "open" } | { op: "subscribe"; socket_id: string } | { op: "message"; data: unknown }): Promise<any> {
+    const socket = this.connection.echo?.socketId();
     const response = await this.#fetch(this.url, {
       method: "POST",
       headers: {

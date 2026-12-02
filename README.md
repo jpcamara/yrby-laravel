@@ -8,7 +8,8 @@ before anyone else sees it, and Reverb carries it to the other editors.
 A document is a route in your app, guarded the way you guard any route: with
 the session and a policy. Every change goes through that check, and there
 are no tokens to issue or expire. Once the package is installed, a document
-is two lines on the server and one in the page:
+is two lines on the server and one in the page. There is no channel to
+register and no Echo to set up:
 
 ```rust
 impl Collaborative for Post {}                                    // the model
@@ -43,7 +44,7 @@ laravel-rust = { version = "0.1", features = ["database-postgres", "reverb"] }
 yrby-laravel = { git = "https://github.com/jpcamara/yrby-laravel" }
 ```
 
-### 2. Point broadcasting at Reverb
+### 2. Turn on Reverb
 
 A new app's `.env` already has these lines, with `BROADCAST_CONNECTION=log`
 and the three `REVERB_APP_*` values empty. Fill them in:
@@ -54,7 +55,7 @@ and the three `REVERB_APP_*` values empty. Fill them in:
 BROADCAST_CONNECTION=reverb
 REVERB_APP_ID=1                   # names your app to Reverb
 REVERB_APP_KEY=my-app-key         # public: browsers connect with it
-REVERB_APP_SECRET=my-app-secret   # private: your app signs its broadcasts with it
+REVERB_APP_SECRET=my-app-secret   # private: your app signs with it
 REVERB_HOST=localhost
 REVERB_PORT=8080
 ```
@@ -64,6 +65,9 @@ None of these are yrby's; it needs no settings of its own. The three
 identifies each app by an id, a public key and a secret. For local
 development any values work, as long as the app and `reverb:start` read the
 same ones. `reverb:start` won't run without all three.
+
+Until you do this, a document still opens and saves for one person, and the
+browser's console says that its changes aren't reaching anyone else.
 
 ### 3. Register the provider
 
@@ -87,25 +91,8 @@ pub fn configure() -> ApplicationBuilder {
 }
 ```
 
-The provider adds the `Yrby` service and a migration for two tables.
-
-A new app already has a channel list, `src/routes/channels.rs`. Add one line
-to it, once, however many documents you end up with:
-
-```rust
-// src/routes/channels.rs
-use yrby_laravel::DocumentChannels;
-
-pub fn routes(channel: &mut Channels) {
-    channel.documents();
-}
-```
-
-Each document's changes go out on a private channel of its own, and this
-registers all of them. Laravel keeps one channel list per app and a package
-can't add to it, which is why the line is yours to write. If you forget it,
-a document's route answers with an error that says so, instead of saving
-what is typed and showing it to nobody.
+The provider adds the `Yrby` service and a migration for two tables. That
+is all the app-wide setup there is.
 
 ### 4. Create the tables
 
@@ -146,10 +133,9 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-`route.document` registers `POST /posts/{post}/body`, which the browser sends
-every change to. It also declares the document's private channel,
-`yrby.post.{post}.body`, with the same policy, and the `channel.documents()`
-from step 3 registers it. The model and the user type come from the policy
+`route.document` registers `POST /posts/{post}/body`. The browser opens the
+document there, sends every change there, and asks there to listen for
+other people's changes. The model and the user type come from the policy
 method, so the line names neither.
 
 - **Every request is checked.** Opening the document and each change after
@@ -159,9 +145,10 @@ method, so the line names neither.
 - **Losing access takes effect on the next change.** Someone taken off the
   team while their page is open has their next keystroke refused; it is not
   stored and nobody else receives it.
-- **The channel is checked each time someone subscribes,** with the same
-  policy. Its name is no secret, so that check is what keeps a document's
-  changes private. Laravel refuses any channel you haven't registered.
+- **Listening is checked by the same route.** A document's changes go out
+  on a private Reverb channel, and a browser may join it only with a
+  signature from this route. So you register no channel, and the policy
+  that decides who may write also decides who may read.
 - **It costs about a millisecond per change.** That is what the session,
   user and post lookups added when measured in a browser, with sessions kept
   in the database, on both Postgres and SQLite.
@@ -175,9 +162,8 @@ which is how the app finds the document later (see
 
 #### When one policy method isn't enough
 
-`route.document` is short for a handler and a channel callback you can write
-yourself, for a route that needs more than one check or a user from another
-guard:
+`route.document` is short for a handler you can write yourself, for a route
+that needs more than one check or a user from another guard:
 
 ```rust
 // src/handlers/posts.rs
@@ -191,11 +177,8 @@ pub async fn body(
     yrby.sync_for(&post, "body", &request).await
 }
 
-// src/routes.rs
+// src/routes/web.rs
 route.post("/posts/{post}/body", posts::body);
-channel.private("yrby.post.{post}.body", async |post: Post, user: Authenticated<User>| {
-    user.can(PostPolicy::edit, &post).await
-});
 ```
 
 `sync_for` checks nothing itself. Whoever reaches it may read and change the
@@ -227,31 +210,17 @@ Install the tarball, not the folder. A linked folder brings a second copy of
 Yjs into the bundle, and the editors stop syncing ("Yjs was already
 imported").
 
-`openDocument` takes the URL of the document's route. It opens the document
-over [Laravel Echo](https://laravel.com/rust/docs/broadcasting#installing-echo),
-sends each change to the route, and tells everyone else who this person is.
-It gives back a Yjs document, so any editor with a Yjs binding works.
+That brings `laravel-echo` and `pusher-js` with it. You don't set either
+up: the document's route tells the page where your Reverb server is, and the
+package connects to it.
 
 #### In a new Laravel Rust app (React)
 
-`laravel new` gives you Inertia and React. Set Echo up the way
-[Laravel's broadcasting guide](https://laravel.com/rust/docs/broadcasting#installing-echo)
-says, which is one `npm install` and one call in `resources/js/app.tsx`:
-
-```sh
-npm install @laravel/echo-react laravel-echo pusher-js
-```
-
-```tsx
-// resources/js/app.tsx
-import { configureEcho } from '@laravel/echo-react';
-
-configureEcho({ broadcaster: 'reverb', namespace: false });
-```
-
-Then `useDocument` opens the document when a component mounts and closes it
-when the component leaves. It uses the Echo you just configured. This page
-binds a [Tiptap](https://tiptap.dev) editor:
+`laravel new` gives you Inertia and React. `useDocument` takes the URL of the document's route. It opens the document
+when a component mounts and closes it when the component leaves, sends each
+change to the route, and tells everyone else who this person is. It gives
+back a Yjs document, so any editor with a Yjs binding works. This page binds
+a [Tiptap](https://tiptap.dev) editor:
 
 ```tsx
 // resources/js/pages/Post.tsx
@@ -299,41 +268,27 @@ function Editor({ document, user, editable }: { document: OpenDocument; user: Us
 
 This was tried in an app made from Laravel's skeleton
 ([laravel/rust](https://github.com/laravel/rust)): with steps 1 to 6 and
-these two files, two people edited a post together in real browsers, saw
+this one file, two people edited a post together in real browsers, saw
 each other's carets, kept syncing after the component was remounted, and
 got the text back from the database after a reload.
 
 #### Without React
 
-The demo's page is plain JavaScript, with an Echo instance of its own. It
-also has Laravel's CSRF token in a meta tag
-(`<meta name="csrf-token" content="{{ csrf_token() }}">`), which Echo reads
-when it authorizes the channel:
+`openDocument` is what `useDocument` calls. The demo's first page uses it
+from plain JavaScript:
 
 ```js
 // resources/js/editor.js, trimmed
-import Echo from "laravel-echo";
-import Pusher from "pusher-js";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { openDocument } from "yrby-laravel";
 
-const echo = new Echo({
-  broadcaster: "reverb",
-  key: reverbKey,             // REVERB_APP_KEY, rendered into the page
-  wsHost: reverbHost,
-  wsPort: Number(reverbPort),
-  forceTLS: false,
-  enabledTransports: ["ws"],
-  Pusher,
-});
-
 const user = { name: userName, color: "#2563eb" };
 const { doc, provider } = openDocument(`/posts/${postId}/body`, {
-  echo,
   user,
+  // The app said no: stop the person typing into a document that won't save.
   onRefused(status) {
     editor.setEditable(false);
   },
@@ -342,6 +297,7 @@ const { doc, provider } = openDocument(`/posts/${postId}/body`, {
 const editor = new Editor({
   element,
   extensions: [
+    // The document keeps its own history, so Tiptap's undo is turned off.
     StarterKit.configure({ undoRedo: false }),
     Collaboration.configure({ document: doc }),
     CollaborationCaret.configure({ provider, user }),
@@ -360,14 +316,15 @@ const editor = new Editor({
 | `close()` | Stops syncing, after sending anything still unsaved. |
 
 - **The requests are ordinary same-origin requests,** so the browser sends
-  the session cookie. `openDocument` adds Laravel's CSRF token itself, from
-  the `XSRF-TOKEN` cookie or, failing that, the meta tag.
+  the session cookie. The package adds Laravel's CSRF token itself, from
+  the `XSRF-TOKEN` cookie or, failing that, a `csrf-token` meta tag.
 - **`onRefused(status)` is called when the app refuses a request:** `401`
   for someone signed out, `403` for someone no longer allowed, `419` when
   the page's session has expired. The document stops syncing, and anything
   typed after that stays in the page only.
-- **With `echo` left out** it uses `window.Echo`. `configureEcho` doesn't
-  set that, so a React app passes `echo()`.
+- **Every document on a page shares one connection to Reverb.** It is the
+  package's own. If the page also uses Echo for something else, that is a
+  second connection.
 
 The package is a thin layer over
 [yrby-client](https://www.npmjs.com/package/yrby-client);
@@ -477,6 +434,10 @@ yrby.edit(&post, "body", |doc| {
 | `onRefused` | `openDocument` | none | Called with the HTTP status when the app refuses a request for the document. |
 | `headers` | `openDocument` | none | Extra headers on the requests to the document's route. |
 | `fetch` | `openDocument` | the browser's | A `fetch` of your own, for a route on another origin or a client that isn't a browser. |
+| `connect` | `openDocument` | a Laravel Echo | Build the connection to Reverb yourself, from the address the route reports. |
+
+`useDocument` takes the same options, except `onRefused`, which it turns
+into the `refused` value it returns.
 
 ### Encryption at rest
 
@@ -517,7 +478,7 @@ The same things, said the Laravel way:
 
 | yrby-rails | yrby-laravel |
 |---|---|
-| `rails generate yrby:install` | `providers.add(YrbyServiceProvider)` and `channel.documents()`, once |
+| `rails generate yrby:install` | `providers.add(YrbyServiceProvider)`, once |
 | `<%= collaborative_document_tag @post, :body %>` | `route.document("/posts/{post}/body", "body", PostPolicy::edit)` and `useDocument(url)` in the page |
 | `import "yrby-client/element"` and a `yrby:synced` listener | `useDocument` gives the document once it has synced |
 | `include Y::Collaborative` | `impl Collaborative for Post {}` |
@@ -526,7 +487,7 @@ The same things, said the Laravel way:
 | `post.collaborative_document(:body).edit { \|doc\| ... }` | `yrby.edit(&post, "body", \|doc\| ...)` |
 | `.y_doc`, `.load_state`, `.append(update)` | `yrby.y_doc_for`, `yrby.state_for`, `yrby.append` |
 | `.key` | `Yrby::key_for(&post, "body")` |
-| `has_collaborative_document :body, channel: "..."` | Not here: write the route and channel yourself (step 5) |
+| `has_collaborative_document :body, channel: "..."` | Not here: write the route yourself (step 5) |
 | Any record key, through GlobalID | Integer keys only |
 
 ### Try the demo
@@ -577,8 +538,10 @@ Her next keystroke is refused and her page says so.
   that a document is bound to its post, and that the app's polymorphic
   relationship finds it.
 - **The Rust tests** (`cargo test`) cover the package on its own, on all four
-  databases: what `route.document` and `channel.documents()` answer a guest,
-  someone the policy refuses and someone it allows; server edits; one model
+  databases: what `route.document` answers a guest, someone the policy
+  refuses and someone it allows, for opening, changing and joining the
+  channel; that the channel signature is the one Reverb expects; server
+  edits; one model
   encrypted beside one that isn't; compaction; and the storage rules.
 - **Both end-to-end tests** run in CI on SQLite and Postgres, using the built binary's
   `migrate`, `db:seed` and `reverb:start` commands (not the `laravel` CLI).
@@ -591,11 +554,17 @@ Her next keystroke is refused and her page says so.
 
 Reverb speaks the Pusher protocol, where the server never sees what a client
 sends over its socket. So a client sends its changes over HTTP, and the app
-relays them through Reverb. Both kinds of request go to the document's route
-in your app, after your authorization:
+relays them through Reverb. Every request goes to the document's route in
+your app, after your authorization:
 
-- `{"op": "open"}` answers the document's private channel and the server's
-  side of the sync handshake.
+- `{"op": "open"}` answers the document's private channel, the server's
+  side of the sync handshake, and where your Reverb server is (its address
+  and public key, from the settings your app already has). The page
+  connects with that, so it needs no Echo setup.
+- `{"op": "subscribe", "socket_id": ...}` signs that socket's subscription
+  to the channel, the way Laravel's `/broadcasting/auth` does for a channel
+  in your own list. Reverb lets a socket into a private channel only with
+  such a signature, so this route is the only way in.
 - `{"op": "message", "data": ...}` stores a change, broadcasts it to everyone
   except the tab that sent it, and answers with an acknowledgment.
 
@@ -647,7 +616,12 @@ LATENCY=1 npm run e2e          # also time keystrokes between two clients
   presence yet ([jpcamara/yrby#147](https://github.com/jpcamara/yrby/pull/147)).
   `openDocument` does it by hand until then.
 - Production Reverb: `reverb:start` is one process; Laravel's docs point
-  production at managed Reverb on Laravel Cloud.
+  production at managed Reverb on Laravel Cloud. Browsers are sent to the
+  address in `REVERB_HOST`, `REVERB_PORT` and `REVERB_SCHEME`; a setup where
+  browsers reach Reverb at a different address than the app does isn't
+  covered yet.
+- Sharing a connection with the page's own Echo. A page that uses Echo for
+  other things has two connections to Reverb.
 
 ## License
 

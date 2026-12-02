@@ -1,19 +1,18 @@
 // openDocument: from "this page may edit a document" to "here is a Y.Doc to
 // hand to an editor".
 //
-//   const { doc, provider } = openDocument(`/posts/${id}/body`, { echo, user });
+//   const { doc, provider } = openDocument(`/posts/${id}/body`, { user });
 //
 // The URL is the document's route in your app, which checks the session and
-// your policy on every request. openDocument opens the document over Echo,
-// sends each change to that route, and announces who this person is.
+// your policy on every request. openDocument asks the route where the app's
+// Reverb server is and connects to it, sends each change to the route, and
+// announces who this person is. The page sets up no Echo of its own.
 import { DocumentSessionStore } from "yrby-client";
 import type { DocumentLease, DocumentSession } from "yrby-client";
 import { createLaravelConsumer } from "./consumer.js";
-import type { EchoLike } from "./consumer.js";
+import type { LaravelConsumerOptions } from "./consumer.js";
 
 export interface OpenDocumentOptions {
-  /** Your Laravel Echo instance. Defaults to `window.Echo`. */
-  echo?: EchoLike;
   /** Who this person is, for other people's cursors and presence lists. */
   user?: Record<string, unknown>;
   /**
@@ -25,6 +24,8 @@ export interface OpenDocumentOptions {
   /** Extra headers for the requests to the document's route. */
   headers?: Record<string, string>;
   fetch?: typeof fetch;
+  /** Build the connection to Reverb yourself. See `createLaravelConsumer`. */
+  connect?: LaravelConsumerOptions["connect"];
 }
 
 export interface OpenDocument {
@@ -42,32 +43,32 @@ export interface OpenDocument {
   close(): void;
 }
 
-// One store per Echo, so every document on a page shares its connection. The
-// first call's `headers` and `fetch` are the ones that Echo's documents use.
+// One store per `fetch`, so every document on a page shares one connection
+// to Reverb. (A page has one `fetch`; a test with several signed-in clients
+// gives each its own.) The first call's `headers` and `connect` are the ones
+// that connection's documents use.
 interface Shared {
   store: DocumentSessionStore;
   refused: Map<string, Set<(status: number) => void>>;
 }
-const shared = new WeakMap<object, Shared>();
+const shared = new Map<unknown, Shared>();
 
 /**
  * Open the document at `url`: a route in your app that authorizes the
  * request and hands it to `yrby.sync_for`.
  */
 export function openDocument(url: string, options: OpenDocumentOptions = {}): OpenDocument {
-  const echo = options.echo ?? (globalThis as { Echo?: EchoLike }).Echo;
-  if (!echo) throw new Error("openDocument needs a Laravel Echo instance: pass { echo } or set window.Echo");
-
-  let mine = shared.get(echo);
+  const owner = options.fetch ?? "the page";
+  let mine = shared.get(owner);
   if (!mine) {
     const refused: Shared["refused"] = new Map();
     const consumer = createLaravelConsumer({
-      echo,
       headers: options.headers,
       fetch: options.fetch,
+      connect: options.connect,
       onRefused: (refusedUrl, status) => refused.get(refusedUrl)?.forEach((tell) => tell(status)),
     });
-    shared.set(echo, (mine = { store: DocumentSessionStore.for(consumer), refused }));
+    shared.set(owner, (mine = { store: DocumentSessionStore.for(consumer), refused }));
   }
   const { onRefused } = options;
   if (onRefused) {

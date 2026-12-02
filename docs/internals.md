@@ -39,12 +39,11 @@ who may edit, and holds no secret.
 ## 2. The app's route authorizes, and the key names the channel
 
 The app registers the route, so it is in the app's `web` group, behind the
-app's middleware. One more line, once, registers every document's channel:
+app's middleware:
 
 ```rust
 // examples/demo/src/routes.rs
 route.document("/posts/{post}/body", "body", PostPolicy::edit);
-channel.documents();
 ```
 
 `route.document` is an extension trait on Laravel's `Router`. It registers
@@ -52,7 +51,7 @@ an ordinary `POST` handler, the one an app would otherwise write by hand,
 and returns the `Route`:
 
 ```rust
-// src/routes.rs, trimmed
+// src/routes.rs
 impl DocumentRoutes for Router {
     fn document<M, U, A, K>(&mut self, uri: &str, name: &'static str, ability: A) -> &mut Route
     where
@@ -61,13 +60,9 @@ impl DocumentRoutes for Router {
         A: for<'a> Ability<U, &'a M, K> + 'static,
         K: 'static,
     {
-        let registered = declare(&pattern::<M>(name), move |channels| {
-            channels.document::<M, U, A, K>(name, ability);
-        });
         self.post(
             uri,
             move |user: Authenticated<U>, Bound(record): Bound<M>, yrby: Inject<Yrby>, request: Request| async move {
-                // (refuses to run if the document's channel was never registered)
                 user.authorize(ability, &record).await?;
                 yrby.sync_for(&record, name, &request).await
             },
@@ -84,59 +79,13 @@ impl DocumentRoutes for Router {
   `PostPolicy::edit` fixes both `U` and `M` and the call names neither.
 - **`user.authorize`** answers `403` when the policy says no.
 
-A package can't register a channel on its own: `routing.channels(...)`
-defines the one `/broadcasting/auth` route, and it belongs to the app. The
-router and the channel list are also built by separate callbacks that share
-nothing. So `route.document` writes down each document it declares, with a
-closure that knows how to register its channel, and `channel.documents()`,
-called from the app's own channel list, runs them:
-
-```rust
-// src/routes.rs, trimmed
-struct Declared {
-    pattern: String,                                  // yrby.post.{post}.body
-    add: Arc<dyn Fn(&mut Channels) + Send + Sync>,
-    registered: Arc<AtomicBool>,
-}
-
-static DECLARED: Mutex<Vec<Declared>> = Mutex::new(Vec::new());
-
-impl DocumentChannels for Channels {
-    fn documents(&mut self) -> &mut Self {
-        for add in /* every declared document's */ {
-            add(self);
-        }
-        self
-    }
-
-    fn document<M, U, A, K>(&mut self, name: &str, ability: A) -> &mut Self {
-        let pattern = pattern::<M>(name);
-        declare(&pattern, /* how to add it */).store(true, Ordering::Relaxed);
-        self.private(&pattern, move |Bound(record): Bound<M>, user: Authenticated<U>| async move {
-            user.can(ability, &record).await
-        })
-    }
-}
-```
-
-- **The list is for the process, not the app.** Laravel hands the two
-  callbacks nothing in common to hang it on. An app is one per process, so
-  this is the same thing, except in a test binary that builds several
-  different apps, where one app's `documents()` also registers channels
-  another app declared. Each is still guarded by its own policy.
-- **The order matters.** `documents()` registers what has been declared so
-  far, so `.web(..)` has to come before `.channels(..)` in `with_routing`,
-  as it does in a new app. Laravel runs the callbacks in that order.
-- **A route knows whether its channel exists.** Each handler holds its
-  document's `registered` flag and refuses to run while it is false, with a
-  message that says to add `channel.documents()`. Otherwise the mistake is
-  silent: what one person types is saved, and nobody else ever sees it.
-- **`channel.document(name, ability)`** registers one channel directly, for
-  a document whose route the app wrote itself.
-
-The channel is named after the document's key, so the app could also
-register the pattern by hand. The name is no secret; the policy check is
-what protects it.
+A document's changes go out on a private Reverb channel named after its
+key. The app registers no channel for it. Laravel keeps one channel list per
+app, served at `/broadcasting/auth`, and a package can't add to it. More to
+the point, a second list would be a second place to decide who may read a
+document. So the route that decides who may write also signs who may listen
+(section 3), and the browser package asks it instead of asking
+`/broadcasting/auth`.
 
 ```rust
 // src/lib.rs
@@ -159,18 +108,19 @@ impl Yrby {
 
 ## 3. `sync_for` reads the request and hands it to the engine
 
-The browser posts one of two bodies to the route. Nothing about the request
-is kept between them, so any process can serve any document. The engine is
-built per request, from the store, a relay that knows which socket to leave
-out, and an authorizer.
+The browser posts one of three bodies to the route. Nothing about the
+request is kept between them, so any process can serve any document. The
+engine is built per request, from the store, a relay that knows which socket
+to leave out, and an authorizer.
 
 ```rust
-// src/lib.rs
+// src/lib.rs, trimmed
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum SyncRequest {
-    Open,                      // {"op": "open"}
-    Message { data: Value },   // {"op": "message", "data": {update, id}}
+    Open,                           // {"op": "open"}
+    Message { data: Value },        // {"op": "message", "data": {update, id}}
+    Subscribe { socket_id: String } // {"op": "subscribe", "socket_id": "123.456"}
 }
 
 async fn handle(
@@ -189,15 +139,48 @@ async fn handle(
         SyncRequest::Open => {
             // (refuses a key too long for a Reverb channel name)
             let opened = engine.open(&Identity::default(), key, "").await?;
-            Ok(Json(json!({ "channel": Yrby::channel(key), "handshake": opened.handshake })))
+            Ok(Json(json!({
+                "channel": Yrby::channel(key),
+                "handshake": opened.handshake,
+                // The app's Reverb address and public key, or null if
+                // BROADCAST_CONNECTION isn't reverb.
+                "reverb": reverb().as_ref().map(browser_connection),
+            })))
         }
         SyncRequest::Message { data } => {
             let replies = engine.receive(key, &data).await?;
             Ok(Json(Value::Array(replies)))
         }
+        SyncRequest::Subscribe { socket_id } => {
+            // (400 unless socket_id is digits, a dot, digits)
+            let settings = reverb().ok_or_else(|| laravel::abort_with(409, "..."))?;
+            let channel = format!("private-{}", Yrby::channel(key));
+            let mut mac = Hmac::<Sha256>::new_from_slice(settings.secret.as_bytes())?;
+            mac.update(format!("{socket_id}:{channel}").as_bytes());
+            let signature = hex::encode(mac.finalize().into_bytes());
+            Ok(Json(json!({ "auth": format!("{}:{signature}", settings.key) })))
+        }
     }
 }
 ```
+
+- **`open` tells the browser where Reverb is,** from the app's own
+  broadcasting configuration: the public key and the host, port and scheme
+  of `REVERB_HOST` and friends. So the page configures nothing, and the
+  secret never leaves the server.
+- **`subscribe` is the Pusher protocol's channel authorization.** Reverb
+  lets a socket into a private channel only if the subscription carries the
+  app key and an HMAC-SHA256 of `socket_id:channel` under the app secret.
+  That is exactly what Laravel's `/broadcasting/auth` answers for a channel
+  in the app's list. Here the document's route answers it, after the same
+  session and policy check as a change. A test compares the answer with a
+  signature computed independently, and the end-to-end tests subscribe to a
+  real Reverb with it.
+- **Only a real socket id is signed.** Anything else, such as an id with a
+  `:` that would let a caller choose the channel inside the signed text,
+  is a `400`.
+- **Laravel's own signing function isn't public,** so this uses the `hmac`
+  and `sha2` crates, the ones Laravel itself uses for it.
 
 `yrby-core`'s engine asks an authorizer which document a subscription may
 open. yrby's other servers answer by checking a signed grant. Here the app's

@@ -1,7 +1,6 @@
 //! A small Laravel Rust app with collaborative documents: people sign in,
 //! and everyone on a post's team edits its body together.
 
-pub mod config;
 pub mod handlers;
 pub mod models;
 mod routes;
@@ -24,10 +23,7 @@ pub fn configure() -> ApplicationBuilder {
             providers.add(YrbyServiceProvider);
         })
         .with_routing(|routing, _| {
-            routing
-                .web(routes::web)
-                .channels(routes::channels)
-                .health("/up");
+            routing.web(routes::web).health("/up");
         })
 }
 

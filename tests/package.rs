@@ -13,8 +13,7 @@ use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use yrby_core::store::DocumentStore;
 use yrby_laravel::{
-    Collaborative, DatabaseStore, DocumentChannels, DocumentOptions, DocumentRoutes, Yrby,
-    YrbyServiceProvider,
+    Collaborative, DatabaseStore, DocumentOptions, DocumentRoutes, Yrby, YrbyServiceProvider,
 };
 use yrs::sync::{Message, SyncMessage};
 use yrs::updates::decoder::Decode;
@@ -23,8 +22,9 @@ use yrs::{Doc, GetString, StateVector, Text, Transact, Update};
 
 /// The app's side of things. yrby-laravel adds no routes: an app owns one
 /// per document, decides there who may use it, and hands the request over.
-/// A page's body uses the one-line helpers; the others are handlers of the
-/// app's own.
+/// A page's body uses the one-line helper; the others are handlers of the
+/// app's own. The app registers no channel: a document's route is what lets
+/// a browser listen.
 struct Routes;
 
 impl ServiceProvider for Routes {
@@ -36,10 +36,6 @@ impl ServiceProvider for Routes {
         });
         app.routing().web(|route| {
             route.document("/pages/{page}/body", "body", PagePolicy::edit);
-        });
-        app.routing().channels(|channel| {
-            // Every document a `route.document` has declared so far.
-            channel.documents();
         });
         app.migrations()
             .add(laravel::db::migrations!("tests/migrations"));
@@ -815,6 +811,9 @@ fn create_with_reverb() -> Application {
             ("REVERB_APP_ID", "app"),
             ("REVERB_APP_KEY", "key"),
             ("REVERB_APP_SECRET", "secret"),
+            ("REVERB_HOST", "reverb.example.com"),
+            ("REVERB_PORT", "8443"),
+            ("REVERB_SCHEME", "https"),
         ])
         .create()
 }
@@ -893,44 +892,82 @@ async fn the_document_route_checks_who_is_asking_on_every_request(app: Applicati
         .assert_status(404);
 }
 
-// `channel.documents()` registers the channel of every declared document.
+// A browser's socket joins the document's channel by asking the document's
+// own route, so listening is guarded by the same check as writing.
 #[laravel::test(app = create_with_reverb)]
-async fn the_document_channel_lets_in_whoever_the_policy_allows(app: Application) {
+async fn the_document_route_lets_whoever_may_edit_join_its_channel(app: Application) {
+    use hmac::{Hmac, KeyInit, Mac};
     let (ada, mallory, page) = a_page().await;
-    let subscribe = |channel: String| {
-        app.post("/broadcasting/auth")
+    let route = format!("/pages/{}/body", page.id);
+    let post = |body: Value| {
+        app.post(&route)
             .header("content-type", "application/json")
             .header("accept", "application/json")
-            .body(json!({ "socket_id": "123.456", "channel_name": channel }).to_string())
+            .body(body.to_string())
     };
-    // The channel a page's body broadcasts on.
-    let body = format!("private-{}", Yrby::channel(&Yrby::key_for(&page, "body")));
-    assert_eq!(body, format!("private-yrby.page.{}.body", page.id));
 
-    let allowed = subscribe(body.clone()).acting_as(&ada).await;
-    allowed.assert_ok();
-    let allowed: Value = allowed.json();
-    assert!(
-        allowed["auth"]
-            .as_str()
-            .is_some_and(|auth| auth.starts_with("key:")),
-        "signed for Reverb: {allowed}"
-    );
+    // Opening tells the browser where Reverb is, and its public key. The
+    // secret stays here.
+    let opened = post(json!({ "op": "open" })).acting_as(&ada).await;
+    opened.assert_ok();
+    let opened: Value = opened.json();
+    assert_eq!(opened["reverb"]["key"], "key");
+    assert_eq!(opened["reverb"]["host"], "reverb.example.com");
+    assert_eq!(opened["reverb"]["port"], 8443);
+    assert_eq!(opened["reverb"]["scheme"], "https");
+    assert!(!opened.to_string().contains("secret"));
 
-    subscribe(body.clone())
+    // The author's socket is let in: the answer is the app key and the
+    // socket and channel signed with the app secret, as Pusher's protocol
+    // asks and as Laravel's own /broadcasting/auth answers.
+    let subscribe = json!({ "op": "subscribe", "socket_id": "123.456" });
+    let joined = post(subscribe.clone()).acting_as(&ada).await;
+    joined.assert_ok();
+    let channel = format!("private-yrby.page.{}.body", page.id);
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"secret").unwrap();
+    mac.update(format!("123.456:{channel}").as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+    assert_eq!(joined.json(), json!({ "auth": format!("key:{signature}") }));
+
+    // Nobody else is.
+    post(subscribe.clone())
         .acting_as(&mallory)
         .await
         .assert_status(403);
-    subscribe(body).await.assert_status(403);
-    // Only the attribute the app registered has a channel.
-    subscribe(format!("private-yrby.page.{}.title", page.id))
+    post(subscribe).await.assert_status(401);
+    // And only a real socket id is ever signed.
+    for socket_id in ["", "123", "123.456:private-other", "abc.def"] {
+        post(json!({ "op": "subscribe", "socket_id": socket_id }))
+            .acting_as(&ada)
+            .await
+            .assert_status(400);
+    }
+}
+
+// The skeleton's default is BROADCAST_CONNECTION=log. Saving still works
+// there; the open says there is no Reverb, so the page can say why nobody
+// else sees the changes.
+#[laravel::test(app = create)]
+async fn without_reverb_a_document_opens_and_says_there_is_no_channel(app: Application) {
+    let (ada, _, page) = a_page().await;
+    let route = format!("/pages/{}/body", page.id);
+    let opened = app
+        .post(&route)
+        .header("content-type", "application/json")
+        .body(json!({ "op": "open" }).to_string())
+        .acting_as(&ada)
+        .await;
+    opened.assert_ok();
+    let opened: Value = opened.json();
+    assert_eq!(opened["reverb"], Value::Null);
+
+    app.post(&route)
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(json!({ "op": "subscribe", "socket_id": "123.456" }).to_string())
         .acting_as(&ada)
         .await
-        .assert_status(403);
-    subscribe("private-yrby.page.999999.body".to_string())
-        .acting_as(&ada)
-        .await
-        .assert_status(403);
+        .assert_status(409);
 }
 
 /// The change a broadcast carries, as a raw Yjs update.

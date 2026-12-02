@@ -1,7 +1,5 @@
 // The same post, as a React component: what a page looks like in an app
-// made with `laravel new`. Echo is set up once with configureEcho, and
-// useDocument does the rest.
-import { configureEcho } from "@laravel/echo-react";
+// made with `laravel new`. useDocument is the whole browser side.
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { EditorContent, useEditor } from "@tiptap/react";
@@ -11,20 +9,7 @@ import { createRoot } from "react-dom/client";
 import { useDocument } from "yrby-laravel/react";
 
 const root = document.querySelector("#root");
-const { postId, userName, reverbKey, reverbHost, reverbPort } = root.dataset;
-
-// A new app reads these from Vite's environment, and needs only
-// `configureEcho({ broadcaster: "reverb", namespace: false })`.
-configureEcho({
-  broadcaster: "reverb",
-  namespace: false,
-  key: reverbKey,
-  wsHost: reverbHost,
-  wsPort: Number(reverbPort),
-  wssPort: Number(reverbPort),
-  forceTLS: false,
-  enabledTransports: ["ws"],
-});
+const { postId, userName } = root.dataset;
 
 const user = { name: userName, color: "#059669" };
 

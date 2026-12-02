@@ -162,8 +162,18 @@ export class Tab {
     return this;
   }
 
-  /** The status of asking to join a post's document channel, as Echo does for a socket. */
+  /** The status of asking the post's route to let a socket join its channel, as the browser package does. */
   async join(post) {
+    const response = await this.fetch(`/posts/${post}/body`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ op: "subscribe", socket_id: "1.2" }),
+    });
+    return response.status;
+  }
+
+  /** The status of asking Laravel's own channel endpoint for the post's channel. The app registers none. */
+  async joinThroughLaravel(post) {
     const response = await this.fetch("/broadcasting/auth", {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },

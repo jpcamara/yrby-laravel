@@ -110,6 +110,49 @@ impl ServiceProvider for YrbyServiceProvider {
     }
 }
 
+/// Declares a model's collaborative documents, as `has_collaborative_document`
+/// does in yrby's Rails gem. Implement it for every model that has documents;
+/// an empty `impl Collaborative for Post {}` means none of them need options.
+///
+/// ```ignore
+/// impl Collaborative for Post {
+///     const DOCUMENTS: &'static [DocumentOptions] = &[DocumentOptions::new("body").encrypted()];
+/// }
+/// ```
+pub trait Collaborative: Model<Key = i64> {
+    /// The attributes that need options. Any other attribute is stored plain.
+    const DOCUMENTS: &'static [DocumentOptions] = &[];
+
+    /// Whether attribute `name`'s document is stored encrypted.
+    fn encrypts(name: &str) -> bool {
+        Self::DOCUMENTS
+            .iter()
+            .any(|document| document.name == name && document.encrypted)
+    }
+}
+
+/// How one attribute's document is stored.
+#[derive(Debug, Clone, Copy)]
+pub struct DocumentOptions {
+    name: &'static str,
+    encrypted: bool,
+}
+
+impl DocumentOptions {
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            encrypted: false,
+        }
+    }
+
+    /// Encrypt this document at rest with Laravel's encrypter (`APP_KEY`).
+    pub const fn encrypted(mut self) -> Self {
+        self.encrypted = true;
+        self
+    }
+}
+
 /// Syncs documents for routes that have already decided who may edit them,
 /// and finds a record's documents again.
 #[derive(Clone, Default)]
@@ -152,7 +195,7 @@ impl Yrby {
     /// it, this also records which record and attribute the document holds,
     /// so [`document_for`](Self::document_for) and
     /// [`state_for`](Self::state_for) can find it.
-    pub async fn sync_for<M: Model<Key = i64>>(
+    pub async fn sync_for<M: Collaborative>(
         &self,
         record: &M,
         name: &str,
@@ -166,13 +209,14 @@ impl Yrby {
                 .await
                 .map_err(|error| laravel::Error::msg(error.to_string()))?;
         }
-        self.handle(&key, body, socket_of(request)).await
+        self.handle(&key, body, socket_of(request), M::encrypts(name))
+            .await
     }
 
     /// [`sync_for`](Self::sync_for) for a document that belongs to no
     /// record, under any `key`. The same warning applies: authorize first.
     pub async fn sync(&self, key: &str, request: &Request) -> laravel::Result<Json<Value>> {
-        self.handle(key, parse_body(request)?, socket_of(request))
+        self.handle(key, parse_body(request)?, socket_of(request), false)
             .await
     }
 
@@ -181,9 +225,18 @@ impl Yrby {
         key: &str,
         body: SyncRequest,
         socket: Option<String>,
+        encrypt: bool,
     ) -> laravel::Result<Json<Value>> {
+        // A document its model declares encrypted is written encrypted,
+        // whatever YRBY_ENCRYPT says. Reading never needs to know: an
+        // encrypted value says so itself.
+        let store = if encrypt {
+            Arc::new(self.store.as_ref().clone().encrypt(true))
+        } else {
+            self.store.clone()
+        };
         let engine = DocumentEngine::new(
-            self.store.clone(),
+            store,
             Arc::new(ReverbRelay { socket }),
             Arc::new(Authorized),
         );

@@ -10,7 +10,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use yrby_core::store::DocumentStore;
-use yrby_laravel::{DatabaseStore, Yrby, YrbyServiceProvider};
+use yrby_laravel::{Collaborative, DatabaseStore, DocumentOptions, Yrby, YrbyServiceProvider};
 use yrs::sync::{Message, SyncMessage};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -25,6 +25,7 @@ impl ServiceProvider for Routes {
         app.routing().api(|route| {
             route.post("/sync", sync_named);
             route.post("/posts/{post}/body", sync_post);
+            route.post("/notes/{note}/body", sync_note);
         });
         app.migrations()
             .add(laravel::db::migrations!("tests/migrations"));
@@ -45,6 +46,28 @@ async fn sync_named(yrby: Inject<Yrby>, request: Request) -> laravel::Result<Jso
 pub struct Post {
     pub id: i64,
     pub title: String,
+}
+
+impl Collaborative for Post {}
+
+/// A model that declares its body encrypted, as
+/// `has_collaborative_document :body, encrypted: true` does in Rails.
+#[model]
+pub struct Note {
+    pub id: i64,
+    pub title: String,
+}
+
+impl Collaborative for Note {
+    const DOCUMENTS: &'static [DocumentOptions] = &[DocumentOptions::new("body").encrypted()];
+}
+
+async fn sync_note(
+    note: Note,
+    yrby: Inject<Yrby>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    yrby.sync_for(&note, "body", &request).await
 }
 
 /// A record's document, with the post bound from the route.
@@ -606,6 +629,52 @@ async fn documents_are_encrypted_at_rest(app: Application) {
     // Sync still works: the handshake reads the plain state vector, then
     // decrypts what the client is missing.
     assert_eq!(loaded(&app).await, "launch codes: swordfish and more");
+}
+
+// Encryption is declared per model and attribute, with YRBY_ENCRYPT off.
+#[laravel::test(app = create)]
+async fn one_models_document_is_encrypted_and_anothers_is_not(app: Application) {
+    let post = laravel::model::create!(Post { title: "Public" })
+        .await
+        .unwrap();
+    let note = laravel::model::create!(Note { title: "Private" })
+        .await
+        .unwrap();
+    let (_, update) = typed("swordfish");
+    for route in [
+        format!("/api/posts/{}/body", post.id),
+        format!("/api/notes/{}/body", note.id),
+    ] {
+        app.post(&route)
+            .header("content-type", "application/json")
+            .body(json!({ "op": "message", "data": { "update": update, "id": 1 } }).to_string())
+            .await
+            .assert_ok();
+    }
+
+    let stored = |key: String| async move {
+        let id = document_id(&key).await;
+        db::table("y_document_updates")
+            .filter(col("document_id").eq(id))
+            .pluck::<Vec<u8>>("payload")
+            .await
+            .unwrap()
+    };
+    let plain = stored(format!("post/{}/body", post.id)).await;
+    assert_eq!(plain.len(), 1);
+    assert!(!plain[0].starts_with(ENCRYPTED) && contains(&plain[0], "swordfish"));
+    let sealed = stored(format!("note/{}/body", note.id)).await;
+    assert_eq!(sealed.len(), 1);
+    assert!(sealed[0].starts_with(ENCRYPTED) && !contains(&sealed[0], "swordfish"));
+
+    // Both read back the same way: reading doesn't need to be told.
+    let yrby = Yrby::new();
+    for state in [
+        yrby.state_for(&post, "body").await.unwrap().unwrap(),
+        yrby.state_for(&note, "body").await.unwrap().unwrap(),
+    ] {
+        assert_eq!(text_of(&state), "swordfish");
+    }
 }
 
 #[laravel::test(app = create)]

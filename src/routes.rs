@@ -4,11 +4,10 @@
 use laravel::auth::{Ability, Authenticatable, Authenticated};
 use laravel::broadcast::Channels;
 use laravel::container::Inject;
-use laravel::model::Model;
 use laravel::prelude::*;
 use laravel::routing::{Bound, Route, RouteModel};
 
-use crate::Yrby;
+use crate::{Collaborative, Yrby};
 
 /// Adds [`document`](DocumentRoutes::document) to the router.
 pub trait DocumentRoutes {
@@ -16,7 +15,7 @@ pub trait DocumentRoutes {
     /// document, for whoever `ability` allows. Every request is checked.
     fn document<M, U, A, K>(&mut self, uri: &str, name: &'static str, ability: A) -> &mut Route
     where
-        M: Model<Key = i64> + RouteModel,
+        M: Collaborative + RouteModel,
         U: Authenticatable,
         A: for<'a> Ability<U, &'a M, K> + 'static,
         K: 'static;
@@ -25,7 +24,7 @@ pub trait DocumentRoutes {
 impl DocumentRoutes for Router {
     fn document<M, U, A, K>(&mut self, uri: &str, name: &'static str, ability: A) -> &mut Route
     where
-        M: Model<Key = i64> + RouteModel,
+        M: Collaborative + RouteModel,
         U: Authenticatable,
         A: for<'a> Ability<U, &'a M, K> + 'static,
         K: 'static,
@@ -49,7 +48,7 @@ pub trait DocumentChannels {
     /// open to whoever `ability` allows.
     fn document<M, U, A, K>(&mut self, name: &str, ability: A) -> &mut Self
     where
-        M: Model<Key = i64> + RouteModel,
+        M: Collaborative + RouteModel,
         U: Authenticatable,
         A: for<'a> Ability<U, &'a M, K> + 'static,
         K: 'static;
@@ -58,7 +57,7 @@ pub trait DocumentChannels {
 impl DocumentChannels for Channels {
     fn document<M, U, A, K>(&mut self, name: &str, ability: A) -> &mut Self
     where
-        M: Model<Key = i64> + RouteModel,
+        M: Collaborative + RouteModel,
         U: Authenticatable,
         A: for<'a> Ability<U, &'a M, K> + 'static,
         K: 'static,

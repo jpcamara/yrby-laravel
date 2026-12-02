@@ -45,16 +45,15 @@ const env = {
   APP_URL: APP,
   LOG_CHANNEL: "stderr",
   BCRYPT_ROUNDS: "4",
-  YRBY_SECRET: randomBytes(32).toString("hex"),
   YRBY_COMPACT_EVERY: String(COMPACT_EVERY),
   // ENCRYPT=1 runs the app with documents encrypted at rest.
   YRBY_ENCRYPT: process.env.ENCRYPT ? "true" : "false",
-  // GRANT_TTL=2 makes the demo's grants last two seconds, to watch pages renew them.
-  GRANT_TTL: process.env.GRANT_TTL ?? "3600",
   DB_CONNECTION: BACKEND,
   DATABASE_URL,
   CACHE_STORE: "memory",
-  SESSION_DRIVER: "memory",
+  // Sessions in the database, as the demo's .env.example has them: every
+  // change reads the session, so the tests should pay what an app pays.
+  SESSION_DRIVER: process.env.SESSION_DRIVER ?? "database",
   QUEUE_CONNECTION: "sync",
   BROADCAST_CONNECTION: "reverb",
   REVERB_APP_ID: "1",
@@ -171,9 +170,13 @@ export class Tab {
     return response.status;
   }
 
-  /** The app's grant for a post, or the refusal's status. */
-  async grant(post) {
-    const response = await this.fetch(`/posts/${post}/grant`, { headers: { accept: "application/json" } });
-    return response.ok ? (await response.json()).grant : { refused: response.status };
+  /** The status of asking to open a post's document, as the editor page does first. */
+  async open(post, headers = {}) {
+    const response = await this.fetch(`/posts/${post}/body`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", ...headers },
+      body: JSON.stringify({ op: "open" }),
+    });
+    return response.status;
   }
 }

@@ -1,22 +1,40 @@
 //! yrby's collaborative documents for [Laravel Rust](https://laravel.com/rust).
 //!
 //! Reverb speaks the Pusher protocol, where the server never sees what a client
-//! sends over its socket. So a client sends its changes over HTTP, and the
-//! server relays them to everyone else through Reverb:
+//! sends over its socket. So a client sends its changes over HTTP, to a route
+//! in your app, and the app relays them to everyone else through Reverb.
 //!
-//! - `POST /api/yrby/open` with `{grant, name}` checks the grant and answers
-//!   `{channel, handshake}`: the private channel to listen on, and the
-//!   server's SyncStep1.
-//! - `POST /api/yrby/message` with `{grant, name, data}` handles one yrby
-//!   message (`data` is `{update, id}`). It stores a change, broadcasts it to
-//!   the channel as an `update` event, leaving out the socket named in
-//!   `X-Socket-ID`, and answers the messages for the sender: a sync reply or
-//!   `{ack: id}`.
+//! Your app owns that route, one per document, and guards it the way it
+//! guards any other: with the session and a policy. Then it hands the
+//! request to [`Yrby::sync_for`]:
 //!
-//! Every request carries the grant, so the routes keep no session and any
-//! process can serve any document.
+//! ```ignore
+//! // POST /posts/{post}/body
+//! pub async fn body(
+//!     user: Authenticated<User>,
+//!     post: Post,
+//!     yrby: Inject<Yrby>,
+//!     request: Request,
+//! ) -> laravel::Result<Json<Value>> {
+//!     user.authorize(PostPolicy::edit, &post).await?;
+//!     yrby.sync_for(&post, "body", &request).await
+//! }
+//! ```
 //!
-//! [`Yrby::grant_for`] names a document after a record and binds it to that
+//! Every request goes through that check, so someone who loses access is
+//! refused on their next change. There are no tokens to issue, sign or
+//! expire, and nothing here decides who may edit: your route does.
+//!
+//! The browser sends the route two kinds of request:
+//!
+//! - `{"op": "open"}` is answered with `{channel, handshake}`: the private
+//!   channel to listen on, and the server's SyncStep1.
+//! - `{"op": "message", "data": {update, id}}` handles one yrby message. It
+//!   stores a change, broadcasts it to the channel as an `update` event,
+//!   leaving out the socket named in `X-Socket-ID`, and answers the messages
+//!   for the sender: a sync reply or `{ack: id}`.
+//!
+//! [`Yrby::sync_for`] names a document after a record and binds it to that
 //! record in `y_documents`, in the columns Laravel's polymorphic
 //! relationships use (`record_type`, `record_id`, plus `name` for the
 //! attribute). [`Yrby::state_for`], [`Yrby::document_for`] and
@@ -27,7 +45,7 @@
 //! out on a private channel named after its key (see [`Yrby::channel`]), so
 //! authorize that channel in `src/routes/channels.rs` the way you authorize
 //! any other: with the record and the user. For a post's body, which
-//! [`Yrby::grant_for`] keys `post/{id}/body`:
+//! [`Yrby::sync_for`] keys `post/{id}/body`:
 //!
 //! ```ignore
 //! channel.private("yrby.post.{post}.body", async |post: Post, user: Authenticated<User>| {
@@ -42,14 +60,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use laravel::broadcast;
 use laravel::config::{Config, Env, Section};
-use laravel::container::{Inject, Registrar};
+use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
 use laravel::model::Model;
 use laravel::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use yrby_core::engine::{DocumentEngine, EngineError, Identity, Relay};
-use yrby_core::grant::GrantSigner;
+use yrby_core::engine::{DocumentAuthorizer, DocumentEngine, EngineError, Identity, Relay};
 use yrby_core::store::DocumentStore;
 
 pub use store::{DatabaseStore, Document};
@@ -59,9 +76,6 @@ pub const UPDATE_EVENT: &str = "update";
 
 #[derive(Debug, Clone, Section)]
 pub struct YrbyConfig {
-    /// Signs and checks document grants, and derives channel names.
-    #[env("YRBY_SECRET", default = "")]
-    pub secret: String,
     /// How many changes a document collects before they are folded into
     /// its snapshot.
     #[env("YRBY_COMPACT_EVERY", default = 64)]
@@ -71,7 +85,8 @@ pub struct YrbyConfig {
     pub encrypt: bool,
 }
 
-/// Adds yrby's routes, its migration, and the services they use.
+/// Adds yrby's migration and the [`Yrby`] service. It adds no routes: a
+/// document's route is your app's (see [`Yrby::sync_for`]).
 pub struct YrbyServiceProvider;
 
 impl ServiceProvider for YrbyServiceProvider {
@@ -82,38 +97,21 @@ impl ServiceProvider for YrbyServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(async |app| {
             let config = app.config().section::<YrbyConfig>();
-            if config.secret.is_empty() {
-                return Err(laravel::Error::msg("yrby-laravel: set YRBY_SECRET"));
-            }
-            Ok(Yrby::new(&config.secret).store(
+            Ok(Yrby::new().store(
                 DatabaseStore::default()
                     .compact_every(config.compact_every)
                     .encrypt(config.encrypt),
             ))
         });
-        app.routing().api(|route| {
-            route.post("/yrby/open", open);
-            route.post("/yrby/message", message);
-        });
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
     }
-
-    // Console commands boot the app too (`key:generate` on a fresh checkout,
-    // before there is a .env), so a missing secret is a warning here. The
-    // routes fail when they first need it.
-    async fn boot(&self, app: &laravel::container::Container) -> laravel::Result<()> {
-        if app.config().section::<YrbyConfig>().secret.is_empty() {
-            tracing::warn!("yrby-laravel: YRBY_SECRET isn't set; its routes will fail until it is");
-        }
-        Ok(())
-    }
 }
 
-/// The grant signer, from `YRBY_SECRET`, and the document store.
-#[derive(Clone)]
+/// Syncs documents for routes that have already decided who may edit them,
+/// and finds a record's documents again.
+#[derive(Clone, Default)]
 pub struct Yrby {
-    signer: GrantSigner,
     store: Arc<DatabaseStore>,
 }
 
@@ -121,22 +119,13 @@ pub struct Yrby {
 const MAX_CHANNEL_NAME: usize = 164;
 
 impl Yrby {
-    pub fn new(secret: &str) -> Self {
-        Self {
-            signer: GrantSigner::new(secret),
-            store: Arc::new(DatabaseStore::default()),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     pub fn store(mut self, store: DatabaseStore) -> Self {
         self.store = Arc::new(store);
         self
-    }
-
-    /// A grant that opens document `key` as attribute `name` for
-    /// `ttl_seconds`. Hand it to the page that edits the document.
-    pub fn grant(&self, key: &str, name: &str, ttl_seconds: i64) -> String {
-        self.signer.sign(key, name, ttl_seconds)
     }
 
     /// The key of the document that holds attribute `name` of `record`: the
@@ -146,26 +135,86 @@ impl Yrby {
         format!("{}/{}/{}", M::META.morph, M::META.key.get(record), name)
     }
 
-    /// A grant for attribute `name` of `record`, like [`grant`](Self::grant)
-    /// with [`key_for`](Self::key_for). It also records which record and
-    /// attribute the document holds, so [`document_for`](Self::document_for)
-    /// and [`state_for`](Self::state_for) can find it.
-    pub async fn grant_for<M: Model<Key = i64>>(
+    /// Handle one sync request for attribute `name` of `record`, and answer
+    /// it. Call it from a route of your own, after authorizing the request:
+    ///
+    /// ```ignore
+    /// user.authorize(PostPolicy::edit, &post).await?;
+    /// yrby.sync_for(&post, "body", &request).await
+    /// ```
+    ///
+    /// **This checks nothing about who is asking.** Whoever reaches it may
+    /// read and change the document, so the route decides, on every request.
+    ///
+    /// The document is keyed by [`key_for`](Self::key_for). When a page opens
+    /// it, this also records which record and attribute the document holds,
+    /// so [`document_for`](Self::document_for) and
+    /// [`state_for`](Self::state_for) can find it.
+    pub async fn sync_for<M: Model<Key = i64>>(
         &self,
         record: &M,
         name: &str,
-        ttl_seconds: i64,
-    ) -> laravel::Result<String> {
+        request: &Request,
+    ) -> laravel::Result<Json<Value>> {
         let key = Self::key_for(record, name);
-        self.store
-            .bind(&key, M::META.morph, *M::META.key.get(record), name)
+        let body: SyncRequest = parse_body(request)?;
+        if matches!(body, SyncRequest::Open) {
+            self.store
+                .bind(&key, M::META.morph, *M::META.key.get(record), name)
+                .await
+                .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        }
+        self.handle(&key, body, socket_of(request)).await
+    }
+
+    /// [`sync_for`](Self::sync_for) for a document that belongs to no
+    /// record, under any `key`. The same warning applies: authorize first.
+    pub async fn sync(&self, key: &str, request: &Request) -> laravel::Result<Json<Value>> {
+        self.handle(key, parse_body(request)?, socket_of(request))
             .await
-            .map_err(|error| laravel::Error::msg(error.to_string()))?;
-        Ok(self.grant(&key, name, ttl_seconds))
+    }
+
+    async fn handle(
+        &self,
+        key: &str,
+        body: SyncRequest,
+        socket: Option<String>,
+    ) -> laravel::Result<Json<Value>> {
+        let engine = DocumentEngine::new(
+            self.store.clone(),
+            Arc::new(ReverbRelay { socket }),
+            Arc::new(Authorized),
+        );
+        match body {
+            SyncRequest::Open => {
+                let channel = Yrby::channel(key);
+                if "private-".len() + channel.chars().count() > MAX_CHANNEL_NAME {
+                    return Err(laravel::Error::msg(format!(
+                        "yrby-laravel: the document key {key:?} is too long for a channel name"
+                    )));
+                }
+                let opened = engine
+                    .open(&Identity::default(), key, "")
+                    .await
+                    .map_err(|error| laravel::Error::msg(error.to_string()))?
+                    .ok_or_else(|| laravel::Error::msg("yrby-laravel: the document didn't open"))?;
+                Ok(Json(json!({
+                    "channel": channel,
+                    "handshake": opened.handshake,
+                })))
+            }
+            SyncRequest::Message { data } => {
+                let replies = engine
+                    .receive(key, &data)
+                    .await
+                    .map_err(|error| laravel::Error::msg(error.to_string()))?;
+                Ok(Json(Value::Array(replies)))
+            }
+        }
     }
 
     /// The document that holds attribute `name` of `record`, if anyone has
-    /// been granted it yet.
+    /// opened it yet.
     pub async fn document_for<M: Model<Key = i64>>(
         &self,
         record: &M,
@@ -220,14 +269,6 @@ impl Yrby {
             }
         }
         name
-    }
-
-    fn engine(&self, socket: Option<String>) -> DocumentEngine {
-        DocumentEngine::new(
-            self.store.clone(),
-            Arc::new(ReverbRelay { socket }),
-            Arc::new(self.signer.clone()),
-        )
     }
 }
 
@@ -287,17 +328,24 @@ pub const MAX_PART_CHARS: usize = 6_000;
 
 static PART_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[derive(Deserialize)]
-struct OpenRequest {
-    grant: String,
-    name: String,
+/// The engine asks an authorizer which document a subscription may open.
+/// Here the app's route has already decided, so the answer is the key the
+/// route named.
+struct Authorized;
+
+#[async_trait]
+impl DocumentAuthorizer for Authorized {
+    async fn authorize(&self, _identity: &Identity, key: &str, _name: &str) -> Option<String> {
+        Some(key.to_string())
+    }
 }
 
+/// What the browser posts to a document's route.
 #[derive(Deserialize)]
-struct MessageRequest {
-    grant: String,
-    name: String,
-    data: Value,
+#[serde(tag = "op", rename_all = "lowercase")]
+enum SyncRequest {
+    Open,
+    Message { data: Value },
 }
 
 // `request.json()` reads only `#[laravel::input]` types, so parse the raw body.
@@ -306,40 +354,11 @@ fn parse_body<T: serde::de::DeserializeOwned>(request: &Request) -> laravel::Res
     serde_json::from_slice(body).ok().or_abort(400)
 }
 
-/// `POST /api/yrby/open`: `{channel, handshake}`, or `403` for a bad grant.
-pub async fn open(yrby: Inject<Yrby>, request: Request) -> laravel::Result<Json<Value>> {
-    let body: OpenRequest = parse_body(&request)?;
-    let engine = yrby.engine(None);
-    let opened = engine
-        .open(&Identity::default(), &body.grant, &body.name)
-        .await
-        .map_err(|error| laravel::Error::msg(error.to_string()))?
-        .or_abort(403)?;
-    let channel = Yrby::channel(&opened.key);
-    if "private-".len() + channel.chars().count() > MAX_CHANNEL_NAME {
-        return Err(laravel::Error::msg(format!(
-            "yrby-laravel: the document key {:?} is too long for a channel name",
-            opened.key
-        )));
-    }
-    Ok(Json(json!({
-        "channel": channel,
-        "handshake": opened.handshake,
-    })))
-}
-
-/// `POST /api/yrby/message`: the replies for the sender, as a JSON array.
-pub async fn message(yrby: Inject<Yrby>, request: Request) -> laravel::Result<Json<Value>> {
-    let socket = request
+/// The socket that sent a change, which Echo names in `X-Socket-ID`, so the
+/// change isn't broadcast back to it.
+fn socket_of(request: &Request) -> Option<String> {
+    request
         .header("x-socket-id")
         .filter(|socket| !socket.is_empty())
-        .map(str::to_string);
-    let body: MessageRequest = parse_body(&request)?;
-    let key = yrby.signer.verify(&body.grant, &body.name).or_abort(403)?;
-    let replies = yrby
-        .engine(socket)
-        .receive(&key, &body.data)
-        .await
-        .map_err(|error| laravel::Error::msg(error.to_string()))?;
-    Ok(Json(Value::Array(replies)))
+        .map(str::to_string)
 }

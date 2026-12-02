@@ -10,7 +10,7 @@ Laravel Rust's routes, database and broadcasting. The code below is from
 follow one keystroke from the request to the acknowledgment, and section 8
 covers how a document is tied to a record.
 
-## 1. The provider adds a service, two routes and a migration
+## 1. The provider adds a service and a migration, and no routes
 
 ```rust
 // src/lib.rs
@@ -18,40 +18,48 @@ impl ServiceProvider for YrbyServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(async |app| {
             let config = app.config().section::<YrbyConfig>();
-            if config.secret.is_empty() {
-                return Err(laravel::Error::msg("yrby-laravel: set YRBY_SECRET"));
-            }
-            Ok(Yrby::new(&config.secret)
-                .store(DatabaseStore::default().compact_every(config.compact_every)))
-        });
-        app.routing().api(|route| {
-            route.post("/yrby/open", open);
-            route.post("/yrby/message", message);
+            Ok(Yrby::new().store(
+                DatabaseStore::default()
+                    .compact_every(config.compact_every)
+                    .encrypt(config.encrypt),
+            ))
         });
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
     }
-    // config() reads YRBY_SECRET and YRBY_COMPACT_EVERY;
-    // boot() warns when the secret is missing. It doesn't refuse to start,
-    // because console commands such as key:generate boot the app too.
+    // config() reads YRBY_COMPACT_EVERY and YRBY_ENCRYPT.
 }
 ```
 
-## 2. A grant opens one document, and its key names the channel
+A document's route belongs to the app, so that the app's own middleware,
+session and policy stand in front of every request. The crate has no say in
+who may edit, and holds no secret.
 
-`Yrby` signs grants with `yrby-core`'s `GrantSigner` (an HS256 JWT naming one
-document and one attribute, with an expiry). A document's changes go out on a
-private channel named after its key, so the app can register a pattern for it
-and authorize subscribers with the record, as it does for any other channel.
-The name is no secret; the app's callback is what protects it.
+## 2. The app's route authorizes, and the key names the channel
+
+The app calls `sync_for` from a handler of its own, after its checks:
+
+```rust
+// examples/demo/src/handlers/posts.rs
+pub async fn body(
+    user: Authenticated<User>,
+    post: Post,
+    yrby: Inject<Yrby>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    user.authorize(PostPolicy::edit, &post).await?;
+    yrby.sync_for(&post, "body", &request).await
+}
+```
+
+A document's changes go out on a private channel named after its key, so the
+app can register a pattern for it and authorize subscribers with the record,
+as it does for any other channel. The name is no secret; the app's callback
+is what protects it.
 
 ```rust
 // src/lib.rs
 impl Yrby {
-    pub fn grant(&self, key: &str, name: &str, ttl_seconds: i64) -> String {
-        self.signer.sign(key, name, ttl_seconds)
-    }
-
     /// `post/42/body` broadcasts on `yrby.post.42.body`.
     pub fn channel(key: &str) -> String {
         let mut name = String::from("yrby.");
@@ -68,36 +76,59 @@ impl Yrby {
 }
 ```
 
-## 3. The handler checks the grant and hands the message to the engine
+## 3. `sync_for` reads the request and hands it to the engine
 
-Every request carries the grant, so the server keeps no session and any
-process can serve any document. The engine is built per request, from the
-store, a relay that knows which socket to leave out, and the signer.
+The browser posts one of two bodies to the route. Nothing about the request
+is kept between them, so any process can serve any document. The engine is
+built per request, from the store, a relay that knows which socket to leave
+out, and an authorizer.
 
 ```rust
 // src/lib.rs
-pub async fn message(yrby: Inject<Yrby>, request: Request) -> laravel::Result<Json<Value>> {
-    let socket = request
-        .header("x-socket-id")
-        .filter(|socket| !socket.is_empty())
-        .map(str::to_string);
-    let body: MessageRequest = parse_body(&request)?;
-    let key = yrby.signer.verify(&body.grant, &body.name).or_abort(403)?;
-    let replies = yrby
-        .engine(socket)
-        .receive(&key, &body.data)
-        .await
-        .map_err(|error| laravel::Error::msg(error.to_string()))?;
-    Ok(Json(Value::Array(replies)))
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum SyncRequest {
+    Open,                      // {"op": "open"}
+    Message { data: Value },   // {"op": "message", "data": {update, id}}
 }
 
-impl Yrby {
-    fn engine(&self, socket: Option<String>) -> DocumentEngine {
-        DocumentEngine::new(
-            self.store.clone(),
-            Arc::new(ReverbRelay { socket }),
-            Arc::new(self.signer.clone()),
-        )
+async fn handle(
+    &self,
+    key: &str,
+    body: SyncRequest,
+    socket: Option<String>,   // from X-Socket-ID
+) -> laravel::Result<Json<Value>> {
+    let engine = DocumentEngine::new(
+        self.store.clone(),
+        Arc::new(ReverbRelay { socket }),
+        Arc::new(Authorized),
+    );
+    match body {
+        SyncRequest::Open => {
+            // (refuses a key too long for a Reverb channel name)
+            let opened = engine.open(&Identity::default(), key, "").await?;
+            Ok(Json(json!({ "channel": Yrby::channel(key), "handshake": opened.handshake })))
+        }
+        SyncRequest::Message { data } => {
+            let replies = engine.receive(key, &data).await?;
+            Ok(Json(Value::Array(replies)))
+        }
+    }
+}
+```
+
+`yrby-core`'s engine asks an authorizer which document a subscription may
+open. yrby's other servers answer by checking a signed grant. Here the app's
+route has already decided, so the authorizer returns the key it was given:
+
+```rust
+// src/lib.rs
+struct Authorized;
+
+#[async_trait]
+impl DocumentAuthorizer for Authorized {
+    async fn authorize(&self, _identity: &Identity, key: &str, _name: &str) -> Option<String> {
+        Some(key.to_string())
     }
 }
 ```
@@ -324,10 +355,10 @@ holds the whole document.
 
 ## 8. A document is bound to a record with Laravel's polymorphic columns
 
-`grant_for(&post, "body", ttl)` does two things before it signs anything. It
-names the document after the record, and it records which record and
-attribute the document holds. Both come from Laravel's own description of
-the model, so the package needs no configuration and never sees your types:
+`sync_for(&post, "body", &request)` names the document after the record, and
+when a page opens it, records which record and attribute the document holds.
+Both come from Laravel's own description of the model, so the package needs
+no configuration and never sees your types:
 
 ```rust
 // src/lib.rs
@@ -337,18 +368,22 @@ pub fn key_for<M: Model>(record: &M, name: &str) -> String {
     format!("{}/{}/{}", M::META.morph, M::META.key.get(record), name)
 }
 
-pub async fn grant_for<M: Model<Key = i64>>(
+pub async fn sync_for<M: Model<Key = i64>>(
     &self,
     record: &M,
     name: &str,
-    ttl_seconds: i64,
-) -> laravel::Result<String> {
+    request: &Request,
+) -> laravel::Result<Json<Value>> {
     let key = Self::key_for(record, name);
-    self.store
-        .bind(&key, M::META.morph, *M::META.key.get(record), name)
-        .await
-        .map_err(|error| laravel::Error::msg(error.to_string()))?;
-    Ok(self.grant(&key, name, ttl_seconds))
+    let body: SyncRequest = parse_body(request)?;
+    // Once per page load, not on every keystroke.
+    if matches!(body, SyncRequest::Open) {
+        self.store
+            .bind(&key, M::META.morph, *M::META.key.get(record), name)
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    }
+    self.handle(&key, body, socket_of(request)).await
 }
 ```
 

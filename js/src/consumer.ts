@@ -6,13 +6,15 @@
 //   import Echo from "laravel-echo";
 //   const echo = new Echo({ broadcaster: "reverb", ... });
 //   const consumer = createLaravelConsumer({ echo });
-//   new ActionCableProvider(doc, consumer, "yrby", { grant, name: "body" });
+//   new ActionCableProvider(doc, consumer, "yrby", { url: "/posts/42/body" });
 //
-// Opening a document POSTs the grant to /api/yrby/open, which answers with a
-// private channel and the server's SyncStep1. Each message the provider sends
-// is POSTed to /api/yrby/message with Echo's socket id, so the app relays it to
-// everyone but this tab; the response holds the replies for this tab (a sync
-// reply or an ack). Awareness goes peer to peer as a whisper.
+// A document is a route in the app, which the app guards with its session and
+// a policy on every request. Opening one POSTs {op: "open"} to that route,
+// which answers with a private channel and the server's SyncStep1. Each
+// message the provider sends is POSTed there as {op: "message", data}, with
+// Echo's socket id, so the app relays it to everyone but this tab; the
+// response holds the replies for this tab (a sync reply or an ack). Awareness
+// goes peer to peer as a whisper.
 import type { CableConsumer, CableSubscription } from "yrby-client";
 
 /** The slice of a Laravel Echo instance this consumer uses. */
@@ -33,11 +35,15 @@ export interface EchoChannelLike {
 
 export interface LaravelConsumerOptions {
   echo: EchoLike;
-  /** Where yrby-laravel's routes live. */
-  endpoint?: string;
-  /** Extra request headers, such as a CSRF token. */
+  /** Extra headers for the requests to a document's route. */
   headers?: Record<string, string>;
   fetch?: typeof fetch;
+  /**
+   * The app refused a request to the document at `url`: 401 for someone
+   * signed out, 403 for someone no longer allowed, 419 when the page's
+   * session expired. The document stops syncing.
+   */
+  onRefused?(url: string, status: number): void;
 }
 
 interface Handlers {
@@ -57,14 +63,31 @@ export function createLaravelConsumer(opts: LaravelConsumerOptions): CableConsum
   return {
     subscriptions: {
       create(identifier: string | object, handlers: Handlers = {}): CableSubscription {
-        const params = (typeof identifier === "string" ? {} : identifier) as { grant?: string; name?: string };
-        return new LaravelSubscription(opts, params.grant ?? "", params.name ?? "", handlers);
+        // yrby-client's sessions call whatever opens a document its "grant".
+        // Here that is the document's URL.
+        const params = (typeof identifier === "string" ? {} : identifier) as { url?: string; grant?: string };
+        return new LaravelSubscription(opts, params.url ?? params.grant ?? "", handlers);
       },
     },
   };
 }
 
-class RejectedError extends Error {}
+class RefusedError extends Error {
+  constructor(readonly status: number) {
+    super(`the app refused the request (HTTP ${status})`);
+  }
+}
+
+// Laravel's CSRF token, the way its own JavaScript clients send it: from the
+// XSRF-TOKEN cookie, which follows the session if the person signs in again
+// in another tab. Failing that, from the page's meta tag.
+function csrfHeaders(): Record<string, string> {
+  if (typeof document === "undefined") return {};
+  const cookie = document.cookie.split("; ").find((pair) => pair.startsWith("XSRF-TOKEN="));
+  if (cookie) return { "x-xsrf-token": decodeURIComponent(cookie.slice("XSRF-TOKEN=".length)) };
+  const meta = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content");
+  return meta ? { "x-csrf-token": meta } : {};
+}
 
 interface UpdatePart { id: string; index: number; count: number; data: string }
 
@@ -79,16 +102,13 @@ class LaravelSubscription implements CableSubscription {
   // confirms the subscription.
   #pending: unknown = null;
   #parts = new Map<string, string[]>();
-  readonly #endpoint: string;
   readonly #fetch: typeof fetch;
 
   constructor(
     private readonly opts: LaravelConsumerOptions,
-    private readonly grant: string,
-    private readonly name: string,
+    private readonly url: string,
     private readonly handlers: Handlers,
   ) {
-    this.#endpoint = (opts.endpoint ?? "/api/yrby").replace(/\/$/, "");
     this.#fetch = opts.fetch ?? fetch.bind(globalThis);
     opts.echo.connector?.pusher?.connection?.bind("state_change", this.#onStateChange);
     void this.#open();
@@ -96,24 +116,13 @@ class LaravelSubscription implements CableSubscription {
 
   send(data: unknown): void {
     if (this.#stopped) return;
-    // A failed send is retried by the provider, which resends unacked changes.
-    this.#post("message", { grant: this.grant, name: this.name, data })
+    this.#post({ op: "message", data })
       .then((replies) => {
         if (this.#stopped || !Array.isArray(replies)) return;
         for (const reply of replies) this.handlers.received?.(reply);
       })
       .catch((error) => {
-        // The app no longer accepts this grant: it expired, or access was
-        // taken away. Say so, as a refused subscription would, so the session
-        // fetches a new grant if it has somewhere to get one. Without this,
-        // the change was resent with the dead grant forever and never saved.
-        if (error instanceof RejectedError && !this.#stopped) {
-          this.#stopped = true;
-          clearTimeout(this.#retryTimer);
-          this.opts.echo.connector?.pusher?.connection?.unbind("state_change", this.#onStateChange);
-          if (this.#channel) this.opts.echo.leave(this.#channel);
-          this.handlers.rejected?.();
-        }
+        if (error instanceof RefusedError) this.#refused(error.status);
         // Anything else is retried by the provider, which resends unacked changes.
       });
   }
@@ -130,6 +139,15 @@ class LaravelSubscription implements CableSubscription {
     if (this.#channel) this.opts.echo.leave(this.#channel);
   }
 
+  // The app said no: this person signed out, lost access, or their session
+  // expired. Stop, and say so, so the change isn't resent forever.
+  #refused(status: number): void {
+    if (this.#stopped) return;
+    this.unsubscribe();
+    this.opts.onRefused?.(this.url, status);
+    this.handlers.rejected?.();
+  }
+
   #onStateChange = ({ previous, current }: { previous: string; current: string }) => {
     if (this.#stopped) return;
     if (previous === "connected" && current !== "connected" && this.#connected) {
@@ -143,15 +161,11 @@ class LaravelSubscription implements CableSubscription {
     if (this.#stopped) return;
     let opened: { channel: string; handshake: unknown };
     try {
-      opened = await this.#post("open", { grant: this.grant, name: this.name });
+      opened = await this.#post({ op: "open" });
     } catch (error) {
       if (this.#stopped) return;
-      if (error instanceof RejectedError) {
-        this.#stopped = true;
-        this.handlers.rejected?.();
-        return;
-      }
-      this.#retry();
+      if (error instanceof RefusedError) this.#refused(error.status);
+      else this.#retry();
       return;
     }
     if (this.#stopped) return;
@@ -207,20 +221,21 @@ class LaravelSubscription implements CableSubscription {
     this.#retryTimer = setTimeout(() => void this.#open(), delay);
   }
 
-  async #post(path: string, body: object): Promise<any> {
+  async #post(body: { op: "open" } | { op: "message"; data: unknown }): Promise<any> {
     const socket = this.opts.echo.socketId();
-    const response = await this.#fetch(`${this.#endpoint}/${path}`, {
+    const response = await this.#fetch(this.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         accept: "application/json",
         ...(socket ? { "x-socket-id": socket } : {}),
+        ...csrfHeaders(),
         ...this.opts.headers,
       },
       body: JSON.stringify(body),
     });
-    if (response.status === 403) throw new RejectedError("grant refused");
-    if (!response.ok) throw new Error(`yrby-laravel ${path}: HTTP ${response.status}`);
+    if ([401, 403, 419].includes(response.status)) throw new RefusedError(response.status);
+    if (!response.ok) throw new Error(`yrby-laravel ${body.op}: HTTP ${response.status}`);
     return response.json();
   }
 }

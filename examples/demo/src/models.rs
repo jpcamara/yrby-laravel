@@ -38,7 +38,7 @@ pub enum Documented {
 }
 
 /// A row of yrby's `y_documents` table, as a model of this app's own, so
-/// records and their documents can be related the usual way. `grant_for`
+/// records and their documents can be related the usual way. `sync_for`
 /// writes `record_type` with the model's morph name, which is what
 /// `MorphType` reads. The contents (`state`) are left out: read them with
 /// `yrby.state_for`.

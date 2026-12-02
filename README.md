@@ -5,6 +5,10 @@ Collaborative documents for [Laravel Rust](https://laravel.com/rust), built on
 [Yjs](https://yjs.dev) document, every change is stored in your app's database
 before anyone else sees it, and Reverb carries it to the other editors.
 
+A document is a route in your app. You guard it the way you guard any route,
+with the session and a policy, and every change goes through that check.
+There are no tokens to issue or expire.
+
 Experimental. Laravel Rust is in beta, and this depends on `yrby-core` from a
 branch of yrby ([jpcamara/yrby#166](https://github.com/jpcamara/yrby/pull/166))
 until that crate is published.
@@ -29,12 +33,10 @@ laravel-rust = { version = "0.1", features = ["database-postgres", "reverb"] }
 yrby-laravel = { git = "https://github.com/jpcamara/yrby-laravel" }
 ```
 
-### 2. Set the secret, and point broadcasting at Reverb
+### 2. Point broadcasting at Reverb
 
 ```sh
 # .env
-YRBY_SECRET=           # any long random string; signs grants and names channels
-
 # Reverb's own settings, the same ones any Laravel broadcasting needs.
 BROADCAST_CONNECTION=reverb
 REVERB_APP_ID=1                   # names your app to Reverb
@@ -44,11 +46,11 @@ REVERB_HOST=localhost
 REVERB_PORT=8080
 ```
 
-Only `YRBY_SECRET` is yrby's. The three `REVERB_APP_*` values belong to
-Reverb, which speaks the Pusher protocol and identifies each app by an id, a
-public key and a secret. For local development any values work, as long as
-the app and `reverb:start` read the same ones. `reverb:start` won't run
-without all three.
+None of these are yrby's; it needs no settings of its own. The three
+`REVERB_APP_*` values belong to Reverb, which speaks the Pusher protocol and
+identifies each app by an id, a public key and a secret. For local
+development any values work, as long as the app and `reverb:start` read the
+same ones. `reverb:start` won't run without all three.
 
 ### 3. Register the provider and the channel
 
@@ -86,7 +88,8 @@ pub fn channels(channel: &mut Channels) {
 
 /// A post's body is the document `post/{id}/body`, and its changes go out
 /// on this channel. Laravel runs this each time someone subscribes, so a
-/// person who leaves the team can't listen in again.
+/// person who leaves the team can't listen in again. It is the same policy
+/// the body's route checks.
 async fn may_edit(post: Post, user: Authenticated<User>) -> laravel::Result<bool> {
     user.can(PostPolicy::edit, &post).await
 }
@@ -95,9 +98,8 @@ async fn may_edit(post: Post, user: Authenticated<User>) -> laravel::Result<bool
 The channel's name is no secret, so this callback is what keeps a document's
 changes private. Laravel refuses any channel you haven't registered.
 
-The provider also adds two routes, `POST /api/yrby/open` and
-`POST /api/yrby/message`, and a migration for two tables. You don't call the
-routes yourself; the browser package does.
+The provider adds the `Yrby` service and a migration for two tables. It adds
+no routes: a document's route is yours, in step 5.
 
 ### 4. Create the tables
 
@@ -107,11 +109,11 @@ laravel migrate        # or: cargo run -- migrate
 
 This creates `y_documents` and `y_document_updates`.
 
-### 5. Hand out grants to the people who may edit
+### 5. Give the document a route, and guard it
 
-A grant lets a page open one document for a limited time. Your app decides
-who gets one, with whatever authorization it already has. In the demo, a
-policy says everyone on a post's team may edit it:
+The browser sends every change to a route in your app. You decide who may
+use it, with whatever authorization you already have, and hand the request
+to yrby. In the demo, a policy says everyone on a post's team may edit it:
 
 ```rust
 // src/models.rs
@@ -126,27 +128,44 @@ impl PostPolicy {
 }
 ```
 
-The grant route checks that policy. A guest gets a `401`, and someone on
-another team a `403`:
+The route for a post's body checks that policy, then calls `sync_for`:
 
 ```rust
-// src/handlers/posts.rs, routed as GET /posts/{post}/grant
-pub async fn grant(
+// src/handlers/posts.rs
+pub async fn body(
     user: Authenticated<User>,
     post: Post,
     yrby: Inject<Yrby>,
+    request: Request,
 ) -> laravel::Result<Json<Value>> {
     user.authorize(PostPolicy::edit, &post).await?;
-    let grant = yrby.grant_for(&post, "body", 3600).await?;
-    Ok(Json(json!({ "grant": grant })))
+    yrby.sync_for(&post, "body", &request).await
 }
 ```
 
-`grant_for(&record, name, seconds)` names the document after the record: the
+```rust
+// src/routes.rs
+route.post("/posts/{post}/body", posts::body);
+```
+
+- **Every request is checked.** Opening the document and each change after
+  it all come through this route, so they all meet the session, Laravel's
+  CSRF protection and your policy. A guest gets a `401`, and someone who may
+  not edit the post a `403`.
+- **Losing access takes effect on the next change.** Someone taken off the
+  team while their page is open has their next keystroke refused; it is not
+  stored and nobody else receives it.
+- **`sync_for` checks nothing itself.** Whoever reaches it may read and
+  change the document, so never call it before authorizing.
+- **It costs about a millisecond per change.** That is what the session,
+  user and post lookups added when measured in a browser, with sessions kept
+  in the database, on both Postgres and SQLite.
+
+`sync_for(&record, name, &request)` names the document after the record: the
 model's morph name, its id and the attribute, so `post/42/body`. It also
 records that binding, which is how the app finds the document later (see
-[A record's documents](#a-records-documents)). For a document
-that belongs to no record, `yrby.grant(key, name, seconds)` takes any key.
+[A record's documents](#a-records-documents)). For a document that belongs to
+no record, `yrby.sync(key, &request)` takes any key.
 
 ### 6. Run the app and Reverb
 
@@ -166,9 +185,9 @@ authorizes the document's private channel:
 ```
 
 The script needs one call from this repo's `js/` package (not on npm yet):
-`openDocument`, given the URL of your grant route. It fetches the grant, opens
-the document over [Laravel Echo](https://laravel.com/docs/broadcasting#client-side-installation),
-renews the grant when it expires, and tells everyone else who this person is.
+`openDocument`, given the URL of the document's route. It opens the document
+over [Laravel Echo](https://laravel.com/docs/broadcasting#client-side-installation),
+sends each change to the route, and tells everyone else who this person is.
 The demo binds a [Tiptap](https://tiptap.dev) editor; any editor with a Yjs
 binding works the same way.
 
@@ -193,7 +212,14 @@ const echo = new Echo({
 });
 
 const user = { name: userName, color: "#2563eb" };
-const { doc, provider } = await openDocument(`/posts/${postId}/grant`, { echo, user });
+const { doc, provider } = openDocument(`/posts/${postId}/body`, {
+  echo,
+  user,
+  // The app said no: stop the person typing into a document that won't save.
+  onRefused(status) {
+    editor.setEditable(false);
+  },
+});
 
 const editor = new Editor({
   element,
@@ -216,16 +242,23 @@ const editor = new Editor({
 | `synced` | A promise that resolves once the document has caught up with the server. |
 | `close()` | Stops syncing, after sending anything still unsaved. |
 
-If the app refuses the grant, it throws `GrantRefused` with the HTTP `status`
-(401 for a guest, 403 for someone not allowed). With `echo` left out it uses
-`window.Echo`. The package is a thin layer over
+- **The requests are ordinary same-origin requests,** so the browser sends
+  the session cookie. `openDocument` adds Laravel's CSRF token itself, from
+  the `XSRF-TOKEN` cookie or, failing that, the meta tag.
+- **`onRefused(status)` is called when the app refuses a request:** `401`
+  for someone signed out, `403` for someone no longer allowed, `419` when
+  the page's session has expired. The document stops syncing, and anything
+  typed after that stays in the page only.
+- **With `echo` left out** it uses `window.Echo`.
+
+The package is a thin layer over
 [yrby-client](https://www.npmjs.com/package/yrby-client), which needs to be
 installed beside it; `createLaravelConsumer` is the piece underneath, for
 using yrby-client's own API.
 
 ### A record's documents
 
-`grant_for` stores which record a document belongs to in `y_documents`, as
+`sync_for` stores which record a document belongs to in `y_documents`, as
 `record_type`, `record_id` and `name`: the columns Laravel's polymorphic
 relationships use, with the model's own morph name in `record_type`. So you
 relate records to their documents the way you relate anything else. Laravel
@@ -286,12 +319,11 @@ let documents = post.documents().order_by(Document::id.asc()).get().await?;
 
 | Setting | Where | Default | What it does |
 |---|---|---|---|
-| `YRBY_SECRET` | `.env` | none, required | Signs grants and derives channel names. Without it the app boots with a warning and yrby's routes fail. |
 | `YRBY_COMPACT_EVERY` | `.env` | `64` | How many changes a document collects before they're merged into its snapshot. |
 | `YRBY_ENCRYPT` | `.env` | `false` | Encrypt documents at rest. See below. |
-| `endpoint` | `openDocument` | `/api/yrby` | Where the two routes live, if your API has a different prefix or host. |
-| `headers` | `openDocument` | none | Extra headers on the grant request and those routes. |
-| `name` | `openDocument` | from the grant | The document's attribute, if you need to override what the grant names. |
+| `onRefused` | `openDocument` | none | Called with the HTTP status when the app refuses a request for the document. |
+| `headers` | `openDocument` | none | Extra headers on the requests to the document's route. |
+| `fetch` | `openDocument` | the browser's | A `fetch` of your own, for a route on another origin or a client that isn't a browser. |
 
 ### Encryption at rest
 
@@ -330,6 +362,10 @@ Sign in as `ada@example.com` in one browser and `grace@example.com` in
 another (the password is `password`), and open "Team notes" in both.
 `mallory@example.com` is on another team and gets a 403 for that post.
 
+To see the check on every change, move Grace to the other team while her
+page is open (`UPDATE users SET team_id = 2 WHERE email = 'grace@example.com'`).
+Her next keystroke is refused and her page says so.
+
 ### What the tests cover
 
 - **In real browser pages** (`npm run e2e:browser`, Chromium through
@@ -337,28 +373,41 @@ another (the password is `password`), and open "Team notes" in both.
   - a guest is sent to the login page, and lands on the post after signing in;
   - two people see each other's typing, carets and names;
   - a reload brings the document back from the database;
-  - someone on another team is refused the page and the grant;
+  - someone taken off the team mid-session has their next keystroke refused,
+    their page says so, and nobody else receives it;
+  - someone on another team is refused the page and the document;
   - signing out works.
 - **From Node clients** (`npm run e2e`): catching up after a disconnect, large
-  pastes, compaction, a forged grant being refused, and who may join a post's
-  channel: not a guest, not another team's member, and not someone who has
-  just left the team. It also checks that a document is bound to its post,
-  and that the app's polymorphic relationship finds it.
+  pastes, compaction, and who may open a post's document or join its channel:
+  not a guest, not another team's member, not a request without Laravel's
+  CSRF token, and not someone who has just left the team. It also checks
+  that a document is bound to its post, and that the app's polymorphic
+  relationship finds it.
 - **Both** run in CI on SQLite and Postgres, using the built binary's
   `migrate`, `db:seed` and `reverb:start` commands (not the `laravel` CLI).
   The Node test also runs on MySQL and MariaDB.
+- **Sessions are kept in the database** in these runs, as in the demo's
+  `.env.example`.
 - **Only Chromium** has been tried, and only on `localhost` over plain HTTP.
 
 ## How it works
 
 Reverb speaks the Pusher protocol, where the server never sees what a client
 sends over its socket. So a client sends its changes over HTTP, and the app
-relays them through Reverb:
+relays them through Reverb. Both kinds of request go to the document's route
+in your app, after your authorization:
 
-- `POST /api/yrby/open` checks a grant and answers the document's private
-  channel and the server's side of the sync handshake.
-- `POST /api/yrby/message` stores a change, broadcasts it to everyone except
-  the tab that sent it, and answers with an acknowledgment.
+- `{"op": "open"}` answers the document's private channel and the server's
+  side of the sync handshake.
+- `{"op": "message", "data": ...}` stores a change, broadcasts it to everyone
+  except the tab that sent it, and answers with an acknowledgment.
+
+This is how Laravel apps usually authorize: on each request, not with a
+token handed out in advance. Livewire does the same, re-running a page's
+`auth` and `can:` middleware on every later request so that someone who
+loses permission is stopped. yrby's Rails engine uses signed grants because
+its changes travel over a long-lived socket, where there is no fresh request
+to check. Here every change already is one.
 
 Documents live in two tables, `y_documents` and `y_document_updates`, laid
 out like the ones in yrby's Rails engine.
@@ -388,10 +437,14 @@ LATENCY=1 npm run e2e          # also time keystrokes between two clients
 
 ## Not done yet
 
-- Cutting someone off at once. Access is checked when a grant is issued and
-  when someone joins the channel. A person who loses access keeps receiving
-  changes until their socket reconnects, and can keep sending them until
-  their grant expires, so keep grants short if that matters.
+- Cutting off someone's reading at once. Their writing stops on the next
+  change, but a person who loses access keeps receiving other people's
+  changes until their socket reconnects or they try to write, because Reverb
+  checks the channel only when someone subscribes.
+- Recovering a page the app has refused. After a `401` or `419` the person
+  has to sign in and reload, and what they typed after the refusal is lost.
+- Clients without a session cookie, such as a mobile app. The route can use
+  any authentication Laravel has, but only session sign-in has been tried.
 - Someone who joins late doesn't see who is already there for up to 15
   seconds, because the published yrby-client doesn't answer a new peer's
   presence yet ([jpcamara/yrby#147](https://github.com/jpcamara/yrby/pull/147)).

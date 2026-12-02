@@ -1,7 +1,7 @@
 // End-to-end: yrby-client against a Laravel Rust app running yrby-laravel.
 //
-//   clients (yrby-client's DocumentSessionStore + createLaravelConsumer
-//            + laravel-echo/pusher-js), each signed in as one of the demo's users
+//   clients (openDocument + laravel-echo/pusher-js), each signed in as one
+//            of the demo's users
 //     -> HTTP: examples/demo (yrby-laravel) -> y_documents + y_document_updates
 //     <- Reverb (the app's own `reverb:start`), Pusher protocol
 //
@@ -19,8 +19,7 @@
 // postgres://yrby@127.0.0.1:55433).
 import Echo from "laravel-echo";
 import Pusher from "pusher-js";
-import { DocumentSessionStore } from "yrby-client";
-import { createLaravelConsumer } from "../dist/index.js";
+import { openDocument } from "../dist/index.js";
 import { APP, BACKEND, COMPACT_EVERY, REVERB_KEY, Tab, WS_PORT, documentId, exec, sql, startApp } from "./app.mjs";
 import { check, measureLatency, run, sleep, type, verbose, waitFor } from "./harness.mjs";
 
@@ -29,7 +28,8 @@ const DOCUMENT = documentId(1);
 // --- clients -----------------------------------------------------------------
 const clients = [];
 // Each client is a browser tab signed in as `email`. Echo's channel
-// authorization sends that tab's session cookie and CSRF token.
+// authorization and the document's requests send that tab's session cookie
+// and CSRF token.
 async function client(label, email = "ada@example.com") {
   const tab = await new Tab().signIn(email);
   const echo = new Echo({
@@ -68,16 +68,20 @@ async function client(label, email = "ada@example.com") {
     socketId: () => echo.socketId(),
     connector: echo.connector,
   };
-  const consumer = createLaravelConsumer({ echo: counted, endpoint: `${APP}/api/yrby` });
-  const store = DocumentSessionStore.for(consumer);
   const self = {
     label,
     tab,
     echo,
     heard,
-    open(grant) {
-      const lease = store.acquire({ channel: "yrby", grant, name: "body" });
-      return { lease, session: lease.session, text: () => lease.session.doc.getText("content").toString() };
+    // Open a post's body, as the editor page does.
+    open(post) {
+      const view = { refused: null };
+      const { lease, session } = openDocument(`/posts/${post}/body`, {
+        echo: counted,
+        fetch: (url, init) => tab.fetch(url, init),
+        onRefused: (status) => { view.refused = status; },
+      });
+      return Object.assign(view, { lease, session, text: () => session.doc.getText("content").toString() });
     },
   };
   if (verbose) echo.connector.pusher.connection.bind("state_change", (s) => console.log(label, s.previous, "->", s.current));
@@ -92,12 +96,15 @@ const live = (view) => ["connected", "synced"].includes(view.session.provider.st
 await startApp();
 
 await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, async () => {
-  // Who gets a grant is the app's decision.
+  // Who may open a document is the app's decision, made in its own route.
   const guest = new Tab();
   await guest.fetch("/login");
-  check("a guest gets no grant (401)", (await guest.grant(1)).refused === 401);
+  check("a guest can't open a post's document (401)", (await guest.open(1)) === 401);
   const mallory = await new Tab().signIn("mallory@example.com");
-  check("someone on another team gets no grant (403)", (await mallory.grant(1)).refused === 403);
+  check("someone on another team can't open it (403)", (await mallory.open(1)) === 403);
+  check("her own team's post opens (200)", (await mallory.open(2)) === 200);
+  const forged = await mallory.open(2, { "x-xsrf-token": "forged" });
+  check(`a request without Laravel's CSRF token is refused (${forged})`, forged === 419);
   // So is who may listen: the channel is named after the post, and the app's
   // callback for it checks the same policy.
   const guestJoin = await guest.join(1);
@@ -106,9 +113,8 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
 
   const a = await client("a", "ada@example.com");
   const b = await client("b", "grace@example.com");
-  const grant = await a.tab.grant(1);
-  const va = a.open(grant);
-  const vb = b.open(await b.tab.grant(1));
+  const va = a.open(1);
+  const vb = b.open(1);
   await waitFor("both clients open the document", () => live(va) && live(vb));
 
   type(va, "hello");
@@ -135,7 +141,7 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   await waitFor("a sees b's typing", () => va.text() === "hello world");
 
   const c = await client("c");
-  const vc = c.open(grant);
+  const vc = c.open(1);
   await waitFor("a late joiner loads the document from the store", () => vc.text() === "hello world");
 
   va.session.provider.awareness.setLocalState({ user: { name: "A" } });
@@ -167,31 +173,40 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   const [tail] = sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${DOCUMENT}`);
   check(`the tail folded into a snapshot (${tail.n} rows left, threshold ${COMPACT_EVERY})`, Number(doc.n) === 1 && Number(tail.n) < COMPACT_EVERY);
   const d = await client("d");
-  const vd = d.open(grant);
+  const vd = d.open(1);
   await waitFor("a joiner after compaction loads the whole document", () => vd.text() === expected);
 
   const m = await client("mallory", "mallory@example.com");
-  const other = m.open(await m.tab.grant(2));
+  const other = m.open(2);
   await waitFor("another post's document opens empty", () => other.session.provider.status === "synced");
   check("documents stay apart", other.text() === "");
 
-  const forged = (await client("forged")).open("forged");
-  await waitFor("a forged grant is refused", () => forged.session.state === "blocked" || forged.session.provider.status === "disconnected");
+  // Mallory's page asks for the other team's post anyway.
+  const barred = m.open(1);
+  await waitFor("a page that opens a post it may not edit is told so (403)", () => barred.refused === 403);
+  check("and its session is blocked", barred.session.state === "blocked");
 
   // LATENCY=1: time keystrokes between two clients on one document.
   if (process.env.LATENCY) {
-    const timing = await a.tab.grant(3);
-    const ta = (await client("ta")).open(timing);
-    const tb = (await client("tb")).open(timing);
+    const ta = (await client("ta")).open(3);
+    const tb = (await client("tb")).open(3);
     await waitFor("the timing clients open", () => live(ta) && live(tb));
     await measureLatency(`laravel HTTP + Reverb (${BACKEND})`, ta, tb);
   }
 
-  // Grace leaves the team. Her next grant request and her next attempt to join
-  // the channel are both refused.
+  // Grace leaves the team while her page is still open. Her very next change
+  // is refused, because every change goes through the policy.
   check("while on the team, Grace may join the channel (200)", (await b.tab.join(1)) === 200);
+  const before = va.text();
   exec("UPDATE users SET team_id = 2 WHERE email = 'grace@example.com'");
-  check("after leaving the team, Grace gets no grant (403)", (await b.tab.grant(1)).refused === 403);
+  type(vb, " (Grace, after leaving)");
+  await waitFor("after leaving the team, Grace's next change is refused (403)", () => vb.refused === 403);
+  check("her session is blocked", vb.session.state === "blocked");
+  await sleep(500);
+  check("nobody else received that change", va.text() === before);
+  const late = (await client("late")).open(1);
+  await waitFor("and it was never stored", () => late.session.provider.status === "synced" && late.text() === before);
+  check("she can't open the document again (403)", (await b.tab.open(1)) === 403);
   check("and can't rejoin the post's channel (403)", (await b.tab.join(1)) === 403);
 
   for (const c of clients) c.echo.disconnect();

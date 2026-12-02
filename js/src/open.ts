@@ -1,10 +1,11 @@
-// openDocument: everything between "the app says this person may edit" and
-// "here is a Y.Doc to hand to an editor".
+// openDocument: from "this page may edit a document" to "here is a Y.Doc to
+// hand to an editor".
 //
-//   const { doc, provider } = await openDocument(`/posts/${id}/grant`, { echo, user });
+//   const { doc, provider } = openDocument(`/posts/${id}/body`, { echo, user });
 //
-// It fetches the grant from your app, opens the document over Echo, keeps the
-// grant fresh, and announces who this person is.
+// The URL is the document's route in your app, which checks the session and
+// your policy on every request. openDocument opens the document over Echo,
+// sends each change to that route, and announces who this person is.
 import { DocumentSessionStore } from "yrby-client";
 import type { DocumentLease, DocumentSession } from "yrby-client";
 import { createLaravelConsumer } from "./consumer.js";
@@ -15,11 +16,13 @@ export interface OpenDocumentOptions {
   echo?: EchoLike;
   /** Who this person is, for other people's cursors and presence lists. */
   user?: Record<string, unknown>;
-  /** The document's attribute. Defaults to the one the grant names. */
-  name?: string;
-  /** Where yrby-laravel's routes live. Defaults to `/api/yrby`. */
-  endpoint?: string;
-  /** Extra headers for the grant request and yrby's routes. */
+  /**
+   * The app refused a request for this document, and it has stopped syncing.
+   * `status` is 401 for someone signed out, 403 for someone no longer
+   * allowed, 419 when the page's session expired.
+   */
+  onRefused?(status: number): void;
+  /** Extra headers for the requests to the document's route. */
   headers?: Record<string, string>;
   fetch?: typeof fetch;
 }
@@ -39,48 +42,43 @@ export interface OpenDocument {
   close(): void;
 }
 
-/** The app refused the grant: `status` is 401 for a guest, 403 for someone not allowed. */
-export class GrantRefused extends Error {
-  constructor(readonly status: number) {
-    super(`the app refused a grant (HTTP ${status})`);
-  }
+// One store per Echo, so every document on a page shares its connection. The
+// first call's `headers` and `fetch` are the ones that Echo's documents use.
+interface Shared {
+  store: DocumentSessionStore;
+  refused: Map<string, Set<(status: number) => void>>;
 }
-
-// One store per Echo, so every document on a page shares its connection.
-const stores = new WeakMap<object, DocumentSessionStore>();
-
-// A grant is a JWT whose payload names the attribute it opens.
-function attributeOf(grant: string): string | undefined {
-  try {
-    const payload = grant.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/");
-    return JSON.parse(atob(payload)).name;
-  } catch {
-    return undefined;
-  }
-}
+const shared = new WeakMap<object, Shared>();
 
 /**
- * Open the document a grant from `grantUrl` allows. The URL is a route in
- * your app that answers `{ "grant": "..." }` to someone who may edit.
+ * Open the document at `url`: a route in your app that authorizes the
+ * request and hands it to `yrby.sync_for`.
  */
-export async function openDocument(grantUrl: string, options: OpenDocumentOptions = {}): Promise<OpenDocument> {
+export function openDocument(url: string, options: OpenDocumentOptions = {}): OpenDocument {
   const echo = options.echo ?? (globalThis as { Echo?: EchoLike }).Echo;
   if (!echo) throw new Error("openDocument needs a Laravel Echo instance: pass { echo } or set window.Echo");
-  const request = options.fetch ?? fetch.bind(globalThis);
 
-  const response = await request(grantUrl, { headers: { accept: "application/json", ...options.headers } });
-  if (!response.ok) throw new GrantRefused(response.status);
-  const { grant } = (await response.json()) as { grant: string };
-  const name = options.name ?? attributeOf(grant);
-  if (!name) throw new Error("openDocument couldn't read the attribute from the grant: pass { name }");
-
-  let store = stores.get(echo);
-  if (!store) {
-    const consumer = createLaravelConsumer({ echo, endpoint: options.endpoint, headers: options.headers, fetch: options.fetch });
-    stores.set(echo, (store = DocumentSessionStore.for(consumer)));
+  let mine = shared.get(echo);
+  if (!mine) {
+    const refused: Shared["refused"] = new Map();
+    const consumer = createLaravelConsumer({
+      echo,
+      headers: options.headers,
+      fetch: options.fetch,
+      onRefused: (refusedUrl, status) => refused.get(refusedUrl)?.forEach((tell) => tell(status)),
+    });
+    shared.set(echo, (mine = { store: DocumentSessionStore.for(consumer), refused }));
   }
-  // `refresh` lets the session fetch a new grant when this one expires.
-  const lease = store.acquire({ channel: "yrby", grant, name, refresh: grantUrl });
+  const { onRefused } = options;
+  if (onRefused) {
+    if (!mine.refused.has(url)) mine.refused.set(url, new Set());
+    mine.refused.get(url)!.add(onRefused);
+  }
+
+  // yrby-client's sessions are keyed by a "grant" and a name. The URL is
+  // what identifies this document, so it goes in as the grant, and the name
+  // is the same for all of them.
+  const lease = mine.store.acquire({ channel: "yrby", grant: url, name: "document" });
   const { session } = lease;
   const { awareness } = session.provider;
   if (options.user) lease.setPresence({ user: options.user });
@@ -110,6 +108,7 @@ export async function openDocument(grantUrl: string, options: OpenDocumentOption
     close() {
       clearTimeout(answering);
       awareness.off("change", answer);
+      if (onRefused) mine.refused.get(url)?.delete(onRefused);
       lease.release();
     },
   };

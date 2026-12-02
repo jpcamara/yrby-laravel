@@ -1,8 +1,12 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use laravel::broadcast;
+use laravel::container::{Inject, Registrar};
 use laravel::db::{self, col};
-use laravel::foundation::ApplicationBuilder;
+use laravel::foundation::{ApplicationBuilder, ServiceProvider};
+use laravel::model::model;
+use laravel::prelude::*;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use yrby_core::store::DocumentStore;
@@ -12,7 +16,64 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{Doc, GetString, StateVector, Text, Transact, Update};
 
-const SECRET: &str = "test-secret-at-least-32-bytes-long!!";
+/// The app's side of things. yrby-laravel adds no routes: an app owns one
+/// per document, decides there who may use it, and hands the request over.
+struct Routes;
+
+impl ServiceProvider for Routes {
+    fn register(&self, app: &mut Registrar) {
+        app.routing().api(|route| {
+            route.post("/sync", sync_named);
+            route.post("/posts/{post}/body", sync_post);
+        });
+        app.migrations()
+            .add(laravel::db::migrations!("tests/migrations"));
+    }
+}
+
+/// A document under any key, named in `x-document`. `x-refuse` stands in for
+/// an app whose policy says no.
+async fn sync_named(yrby: Inject<Yrby>, request: Request) -> laravel::Result<Json<Value>> {
+    if request.header("x-refuse").is_some() {
+        return Err(laravel::abort(403));
+    }
+    let key = request.header("x-document").or_abort(400)?.to_string();
+    yrby.sync(&key, &request).await
+}
+
+#[model]
+pub struct Post {
+    pub id: i64,
+    pub title: String,
+}
+
+/// A record's document, with the post bound from the route.
+async fn sync_post(
+    post: Post,
+    yrby: Inject<Yrby>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    yrby.sync_for(&post, "body", &request).await
+}
+
+/// Open the document `key`, as a page does first.
+async fn open(app: &Application, key: &str) -> TestResponse {
+    app.post("/api/sync")
+        .header("content-type", "application/json")
+        .header("x-document", key)
+        .body(json!({ "op": "open" }).to_string())
+        .await
+}
+
+/// Send one yrby message to the document `key`.
+async fn message(app: &Application, key: &str, data: Value) -> TestResponse {
+    app.post("/api/sync")
+        .header("content-type", "application/json")
+        .header("x-document", key)
+        .header("x-socket-id", "123.456")
+        .body(json!({ "op": "message", "data": data }).to_string())
+        .await
+}
 
 /// SQLite, or the server in `YRBY_TEST_DATABASE_URL` (a `postgres://`,
 /// `mysql://` or `mariadb://` URL).
@@ -36,13 +97,13 @@ fn configure() -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
-            ("YRBY_SECRET", SECRET),
             ("QUEUE_CONNECTION", "sync"),
             ("BROADCAST_CONNECTION", "discard"),
         ])
         .with_envs(database())
         .with_providers(|providers| {
             providers.add(YrbyServiceProvider);
+            providers.add(Routes);
         })
         .refresh_database()
 }
@@ -74,9 +135,7 @@ fn edits(parts: &[&str]) -> Vec<String> {
 }
 
 async fn send(app: &Application, update: &str, id: i64) {
-    app.post("/api/yrby/message")
-        .header("content-type", "application/json")
-        .body(json!({ "grant": grant("posts/1/body"), "name": "body", "data": { "update": update, "id": id } }).to_string())
+    message(app, "posts/1/body", json!({ "update": update, "id": id }))
         .await
         .assert_ok();
 }
@@ -87,13 +146,7 @@ async fn loaded(app: &Application) -> String {
     let step1 = frame(Message::Sync(
         SyncMessage::SyncStep1(StateVector::default()),
     ));
-    let replies: Value = app
-        .post("/api/yrby/message")
-        .header("content-type", "application/json")
-        .body(
-            json!({ "grant": grant("posts/1/body"), "name": "body", "data": { "update": step1 } })
-                .to_string(),
-        )
+    let replies: Value = message(app, "posts/1/body", json!({ "update": step1 }))
         .await
         .json();
     let replies = replies.as_array().expect("replies");
@@ -130,10 +183,6 @@ async fn tail_rows() -> i64 {
         .unwrap_or(0)
 }
 
-fn grant(key: &str) -> String {
-    Yrby::new(SECRET).grant(key, "body", 300)
-}
-
 fn frame(message: Message) -> String {
     STANDARD.encode(message.encode_v1())
 }
@@ -152,11 +201,7 @@ fn typed(text: &str) -> (Doc, String) {
 
 #[laravel::test(app = create)]
 async fn open_answers_the_channel_and_a_handshake(app: Application) {
-    let response = app
-        .post("/api/yrby/open")
-        .header("content-type", "application/json")
-        .body(json!({ "grant": grant("posts/1/body"), "name": "body" }).to_string())
-        .await;
+    let response = open(&app, "posts/1/body").await;
     response.assert_ok();
     let body: Value = response.json();
     assert_eq!(body["channel"], "yrby.posts.1.body");
@@ -164,18 +209,20 @@ async fn open_answers_the_channel_and_a_handshake(app: Application) {
 }
 
 #[laravel::test(app = create)]
-async fn open_refuses_a_bad_grant(app: Application) {
-    app.post("/api/yrby/open")
-        .header("content-type", "application/json")
-        .body(json!({ "grant": "forged", "name": "body" }).to_string())
-        .await
-        .assert_status(403);
-    // A grant for another attribute doesn't open this one.
-    app.post("/api/yrby/open")
-        .header("content-type", "application/json")
-        .body(json!({ "grant": grant("posts/1/body"), "name": "title" }).to_string())
-        .await
-        .assert_status(403);
+async fn a_request_that_is_neither_an_open_nor_a_message_is_a_400(app: Application) {
+    for body in [
+        json!({ "op": "delete" }).to_string(),
+        json!({ "op": "message" }).to_string(), // no data
+        json!({}).to_string(),
+        "not json".to_string(),
+    ] {
+        app.post("/api/sync")
+            .header("content-type", "application/json")
+            .header("x-document", "posts/1/body")
+            .body(body)
+            .await
+            .assert_status(400);
+    }
 }
 
 #[laravel::test(app = create)]
@@ -183,19 +230,7 @@ async fn a_change_is_stored_relayed_to_others_and_acked(app: Application) {
     let broadcasts = broadcast::fake();
     let (_, update) = typed("hello");
 
-    let response = app
-        .post("/api/yrby/message")
-        .header("content-type", "application/json")
-        .header("x-socket-id", "123.456")
-        .body(
-            json!({
-                "grant": grant("posts/1/body"),
-                "name": "body",
-                "data": { "update": update, "id": 7 },
-            })
-            .to_string(),
-        )
-        .await;
+    let response = message(&app, "posts/1/body", json!({ "update": update, "id": 7 })).await;
     response.assert_ok();
     assert_eq!(response.json(), json!([{ "ack": 7 }]));
 
@@ -209,17 +244,7 @@ async fn a_change_is_stored_relayed_to_others_and_acked(app: Application) {
     let step1 = frame(Message::Sync(
         SyncMessage::SyncStep1(StateVector::default()),
     ));
-    let replies: Value = app
-        .post("/api/yrby/message")
-        .header("content-type", "application/json")
-        .body(
-            json!({
-                "grant": grant("posts/1/body"),
-                "name": "body",
-                "data": { "update": step1 },
-            })
-            .to_string(),
-        )
+    let replies: Value = message(&app, "posts/1/body", json!({ "update": step1 }))
         .await
         .json();
     let encoded = replies[0]["update"].as_str().expect("a sync reply");
@@ -237,35 +262,30 @@ async fn a_change_is_stored_relayed_to_others_and_acked(app: Application) {
     assert_eq!(body.get_string(&joined.transact()), "hello");
 }
 
+// The package checks nothing about who is asking, so what a refusal stores
+// and relays is up to the route. One that refuses first leaves no trace.
 #[laravel::test(app = create)]
-async fn a_message_with_a_bad_grant_is_refused_and_not_relayed(app: Application) {
+async fn a_change_the_route_refuses_is_neither_stored_nor_relayed(app: Application) {
     let broadcasts = broadcast::fake();
     let (_, update) = typed("nope");
-    app.post("/api/yrby/message")
+    app.post("/api/sync")
         .header("content-type", "application/json")
-        .body(
-            json!({ "grant": "forged", "name": "body", "data": { "update": update, "id": 1 } })
-                .to_string(),
-        )
+        .header("x-document", "posts/1/body")
+        .header("x-refuse", "1")
+        .body(json!({ "op": "message", "data": { "update": update, "id": 1 } }).to_string())
         .await
         .assert_status(403);
     broadcasts.assert_nothing_broadcasted();
+    assert_eq!(tail_rows().await, 0);
 }
 
 #[laravel::test(app = create)]
 async fn documents_are_kept_apart(app: Application) {
     let (_, update) = typed("one");
-    app.post("/api/yrby/message")
-        .header("content-type", "application/json")
-        .body(json!({ "grant": grant("posts/1/body"), "name": "body", "data": { "update": update, "id": 1 } }).to_string())
+    message(&app, "posts/1/body", json!({ "update": update, "id": 1 }))
         .await
         .assert_ok();
-    let sv_two = app
-        .post("/api/yrby/open")
-        .header("content-type", "application/json")
-        .body(json!({ "grant": grant("posts/2/body"), "name": "body" }).to_string())
-        .await
-        .json();
+    let sv_two: Value = open(&app, "posts/2/body").await.json();
     let encoded = sv_two["handshake"]["update"].as_str().unwrap();
     let Message::Sync(SyncMessage::SyncStep1(sv)) =
         Message::decode_v1(&STANDARD.decode(encoded).unwrap()).unwrap()
@@ -280,10 +300,7 @@ async fn a_large_change_goes_out_in_parts_under_reverbs_limit(app: Application) 
     let broadcasts = broadcast::fake();
     let (_, update) = typed(&"x".repeat(20_000));
 
-    app.post("/api/yrby/message")
-        .header("content-type", "application/json")
-        .header("x-socket-id", "123.456")
-        .body(json!({ "grant": grant("posts/1/body"), "name": "body", "data": { "update": update, "id": 3 } }).to_string())
+    message(&app, "posts/1/body", json!({ "update": update, "id": 3 }))
         .await
         .assert_ok();
 
@@ -367,11 +384,55 @@ fn a_channel_is_named_after_its_documents_key() {
 #[laravel::test(app = create)]
 async fn open_refuses_a_key_too_long_for_a_channel_name(app: Application) {
     let key = "k".repeat(200);
-    app.post("/api/yrby/open")
-        .header("content-type", "application/json")
-        .body(json!({ "grant": grant(&key), "name": "body" }).to_string())
+    open(&app, &key).await.assert_status(500);
+}
+
+#[laravel::test(app = create)]
+async fn opening_a_records_document_binds_it_to_the_record(app: Application) {
+    let yrby = Yrby::new();
+    let post = laravel::model::create!(Post { title: "Notes" })
         .await
-        .assert_status(500);
+        .unwrap();
+    let route = format!("/api/posts/{}/body", post.id);
+    assert_eq!(yrby.document_for(&post, "body").await.unwrap(), None);
+
+    let response = app
+        .post(&route)
+        .header("content-type", "application/json")
+        .body(json!({ "op": "open" }).to_string())
+        .await;
+    response.assert_ok();
+    let opened: Value = response.json();
+    // The key is the model's morph name, its id and the attribute.
+    assert_eq!(opened["channel"], format!("yrby.post.{}.body", post.id));
+
+    let document = yrby
+        .document_for(&post, "body")
+        .await
+        .unwrap()
+        .expect("bound");
+    assert_eq!(document.key, format!("post/{}/body", post.id));
+    assert_eq!(document.record_type.as_deref(), Some("post"));
+    assert_eq!(document.record_id, Some(post.id));
+    assert_eq!(document.name.as_deref(), Some("body"));
+
+    // What is written through the route is the record's document.
+    let (_, update) = typed("for this post");
+    app.post(&route)
+        .header("content-type", "application/json")
+        .body(json!({ "op": "message", "data": { "update": update, "id": 1 } }).to_string())
+        .await
+        .assert_ok();
+    let state = yrby
+        .state_for(&post, "body")
+        .await
+        .unwrap()
+        .expect("written");
+    assert_eq!(text_of(&state), "for this post");
+
+    yrby.forget(&post, "body").await.unwrap();
+    assert_eq!(yrby.document_for(&post, "body").await.unwrap(), None);
+    assert_eq!(yrby.state_for(&post, "body").await.unwrap(), None);
 }
 
 #[laravel::test(app = create)]
@@ -413,9 +474,7 @@ async fn a_document_is_bound_to_a_record_and_found_by_it(_app: Application) {
 async fn a_document_written_before_it_was_bound_is_adopted(app: Application) {
     // A change arrives for a key nothing has bound yet.
     let (_, update) = typed("early");
-    app.post("/api/yrby/message")
-        .header("content-type", "application/json")
-        .body(json!({ "grant": grant("post/7/body"), "name": "body", "data": { "update": update, "id": 1 } }).to_string())
+    message(&app, "post/7/body", json!({ "update": update, "id": 1 }))
         .await
         .assert_ok();
     let store = DatabaseStore::default();
@@ -444,9 +503,7 @@ async fn a_document_written_before_it_was_bound_is_adopted(app: Application) {
 async fn deleting_a_document_removes_its_changes(app: Application) {
     let (_, update) = typed("gone soon");
     for key in ["post/1/body", "post/2/body"] {
-        app.post("/api/yrby/message")
-            .header("content-type", "application/json")
-            .body(json!({ "grant": grant(key), "name": "body", "data": { "update": update, "id": 1 } }).to_string())
+        message(&app, key, json!({ "update": update, "id": 1 }))
             .await
             .assert_ok();
     }

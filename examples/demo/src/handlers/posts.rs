@@ -5,7 +5,7 @@ use laravel::view::View;
 use serde_json::{Value, json};
 use yrby_laravel::Yrby;
 
-use crate::config::{Grants, ReverbClient};
+use crate::config::ReverbClient;
 use crate::models::{Document, Post, PostPolicy, User};
 
 /// `GET /`: the posts the signed-in user's team can edit, and which of them
@@ -59,16 +59,16 @@ pub async fn documents(user: Authenticated<User>, post: Post) -> laravel::Result
     )))
 }
 
-/// `GET /posts/{post}/grant`: a grant that opens this post's body, for
-/// someone who may edit it. The page asks again when the grant expires. Anyone else gets a `403`, and a guest
-/// a `401`.
-pub async fn grant(
+/// `POST /posts/{post}/body`: the post's body, as a yrby document. The
+/// editor page sends every change here, so every change is checked against
+/// the session and the policy: a guest gets a `401`, and someone who may not
+/// edit the post, or no longer may, a `403`.
+pub async fn body(
     user: Authenticated<User>,
     post: Post,
     yrby: Inject<Yrby>,
-    grants: Section<Grants>,
+    request: Request,
 ) -> laravel::Result<Json<Value>> {
     user.authorize(PostPolicy::edit, &post).await?;
-    let grant = yrby.grant_for(&post, "body", grants.ttl).await?;
-    Ok(Json(json!({ "grant": grant })))
+    yrby.sync_for(&post, "body", &request).await
 }

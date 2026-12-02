@@ -27,16 +27,19 @@ const echo = new Echo({
 const colors = ["#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed"];
 const user = { name: userName, color: colors[userName.length % colors.length] };
 
-// The app decides who gets a grant: the route answers 403 for a post the
-// signed-in person may not edit.
-let opened;
-try {
-  opened = await openDocument(`/posts/${postId}/grant`, { echo, user });
-} catch (error) {
-  status.textContent = error.status ? `no access (${error.status})` : "couldn't open the document";
-  throw error;
-}
-const { doc, provider, awareness, session } = opened;
+// The post's body is a route in the app, which checks on every request that
+// this person is signed in and may edit the post. If it ever says no, the
+// document stops syncing and the page says so.
+let refused = null;
+const { doc, provider, awareness, session } = openDocument(`/posts/${postId}/body`, {
+  echo,
+  user,
+  onRefused(httpStatus) {
+    refused = httpStatus;
+    editor.setEditable(false);
+    showStatus();
+  },
+});
 
 const editor = new Editor({
   element,
@@ -49,9 +52,10 @@ const editor = new Editor({
 });
 
 // The rest is this page's own interface: a status line and a "here now" list.
-const showStatus = () => {
-  status.textContent = session.hasPending ? `${provider.status}, saving` : provider.status;
-};
+function showStatus() {
+  if (refused) status.textContent = `no access (${refused})`;
+  else status.textContent = session.hasPending ? `${provider.status}, saving` : provider.status;
+}
 provider.onStatusChange(showStatus);
 showStatus();
 

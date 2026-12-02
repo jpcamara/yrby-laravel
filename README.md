@@ -244,12 +244,59 @@ for post in &posts {
 | `yrby.forget(&post, "body")` | Deletes the document and every change stored for it. Call it when the record is deleted. |
 | `Yrby::key_for(&post, "body")` | The key, `post/42/body`. |
 
+The record's key has to be an integer for now.
+
+#### A polymorphic relationship to a record's documents
+
 The binding is stored in `y_documents` as `record_type`, `record_id` and
-`name`, the columns Laravel's polymorphic relationships use. The record's
-key has to be an integer for now. Laravel's typed relationships need an enum
-that lists every parent model, which a package can't know, so there is no
-`post.document()` relation here. An app that wants one can define its own
-model over `y_documents`.
+`name`: the columns Laravel's polymorphic relationships use, with the
+model's own morph name in `record_type`. So your app can relate records to
+their documents the usual way. Laravel needs the list of parent models to do
+that, and only your app knows it, so you declare a small model over yrby's
+table:
+
+```rust
+// src/models.rs
+#[model]
+pub struct Post {
+    pub id: i64,
+    pub team_id: i64,
+    pub title: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    /// The yrby documents that hold this post's attributes.
+    #[morph_many(Document::record)]
+    pub documents: MorphMany<Document>,
+}
+
+/// Every model in this app that has yrby documents.
+#[morph]
+pub enum Documented {
+    Post(Post),
+}
+
+/// A row of yrby's `y_documents` table, as a model of this app's own.
+#[model(table = "y_documents")]
+pub struct Document {
+    pub id: i64,
+    pub key: String,
+    pub record_type: Option<MorphType<Documented>>,
+    pub record_id: Option<i64>,
+    pub name: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    #[morph_to]
+    pub record: MorphTo<Option<Documented>>,
+}
+```
+
+```rust
+// src/handlers/posts.rs
+let documents = post.documents().order_by(Document::id.asc()).get().await?;
+```
+
+The model leaves out the document's contents on purpose, so loading a
+relationship never drags a snapshot along. Read contents with `state_for`.
 
 ### Settings
 
@@ -311,7 +358,8 @@ another (the password is `password`), and open "Team notes" in both.
 - **From Node clients** (`npm run e2e`): catching up after a disconnect, large
   pastes, compaction, a forged grant being refused, and who may join a post's
   channel: not a guest, not another team's member, and not someone who has
-  just left the team. It also checks that a document is bound to its post.
+  just left the team. It also checks that a document is bound to its post,
+  and that the app's polymorphic relationship finds it.
 - **Both** run in CI on SQLite and Postgres, using the built binary's
   `migrate`, `db:seed` and `reverb:start` commands (not the `laravel` CLI).
   The Node test also runs on MySQL and MariaDB.

@@ -6,8 +6,9 @@ it in an app, see the [README](../README.md).
 There are two layers. `yrby-core` holds the rules for syncing and storing a
 Yjs document, with no framework in it. This crate connects those rules to
 Laravel Rust's routes, database and broadcasting. The code below is from
-`src/lib.rs` and `src/store.rs`, trimmed where marked, and follows one
-keystroke from the request to the acknowledgment.
+`src/lib.rs` and `src/store.rs`, trimmed where marked. Sections 1 to 7
+follow one keystroke from the request to the acknowledgment, and section 8
+covers how a document is tied to a record.
 
 ## 1. The provider adds a service, two routes and a migration
 
@@ -320,3 +321,66 @@ async fn sync_diff(&self, key: &str, state_vector: &[u8])
 The engine sends the last of those parts as the SyncStep2 and the others as
 updates before it, so a client that counts itself synced at SyncStep2 already
 holds the whole document.
+
+## 8. A document is bound to a record with Laravel's polymorphic columns
+
+`grant_for(&post, "body", ttl)` does two things before it signs anything. It
+names the document after the record, and it records which record and
+attribute the document holds. Both come from Laravel's own description of
+the model, so the package needs no configuration and never sees your types:
+
+```rust
+// src/lib.rs
+pub fn key_for<M: Model>(record: &M, name: &str) -> String {
+    // M::META.morph is the name Laravel stores for this model in a
+    // polymorphic type column: "post" for Post, or #[model(morph = "..")].
+    format!("{}/{}/{}", M::META.morph, M::META.key.get(record), name)
+}
+
+pub async fn grant_for<M: Model<Key = i64>>(
+    &self,
+    record: &M,
+    name: &str,
+    ttl_seconds: i64,
+) -> laravel::Result<String> {
+    let key = Self::key_for(record, name);
+    self.store
+        .bind(&key, M::META.morph, *M::META.key.get(record), name)
+        .await
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    Ok(self.grant(&key, name, ttl_seconds))
+}
+```
+
+The migration creates the columns with the schema builder's own helper, so
+they are exactly what a `#[morph_to]` field reads:
+
+```rust
+// database/migrations/2026_12_01_000000_create_y_tables.rs
+table.string("key").unique();
+table.nullable_morphs("record");   // record_type, record_id, and an index
+table.string("name").nullable();
+// One document per attribute of a record. Rows with no record hold nulls
+// here, which a unique index doesn't compare.
+table.unique(["record_type", "record_id", "name"]);
+```
+
+`bind` makes sure the row exists and carries the binding. A document whose
+changes arrived before anything bound it has a row with only a key; `bind`
+adopts that row, so there is never a second one:
+
+```rust
+// src/store.rs, trimmed
+match existing {
+    Some(Document { record_type: Some(_), .. }) => {}          // already bound
+    Some(_) => { /* a key-only row: fill in record_type, record_id, name */ }
+    None => { /* insert the row with the key and the binding */ }
+}
+```
+
+The package stops there. A typed relationship needs a `#[morph]` enum that
+lists every parent model, and only the app can write that, so the app
+declares its own small model over `y_documents`. Because `record_type` holds
+the model's morph name, that model's `MorphType` reads the rows as they are.
+The README shows the demo's, and the end-to-end test checks
+`post.documents()` against it.

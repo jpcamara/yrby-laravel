@@ -15,6 +15,7 @@ pub fn web(route: &mut Router) {
     route.get("/", posts::index);
     route.get("/posts/{post}", posts::show);
     route.get("/posts/{post}/grant", posts::grant);
+    route.get("/posts/{post}/documents", posts::documents);
 }
 
 pub fn channels(channel: &mut Channels) {

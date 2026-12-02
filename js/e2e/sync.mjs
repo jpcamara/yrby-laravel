@@ -115,6 +115,12 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   await waitFor("b sees a's typing through Reverb", () => vb.text() === "hello");
   await waitFor("a's change is stored", () => sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${DOCUMENT}`)[0].n >= 1);
   await waitFor("a's change is acknowledged", () => !va.session.provider.hasPending);
+  // The app's own polymorphic relationship finds the document from the post.
+  const related = await (await a.tab.fetch("/posts/1/documents", { headers: { accept: "application/json" } })).json();
+  check("post.documents() finds it through Laravel's polymorphic relationship",
+    related.length === 1 && related[0].name === "body" && related[0].key === "post/1/body");
+  const unopened = await (await a.tab.fetch("/posts/3/documents", { headers: { accept: "application/json" } })).json();
+  check("a post nobody has opened has no documents", unopened.length === 0);
   const [bound] = sql("SELECT record_type, record_id, name FROM y_documents WHERE record_id = 1");
   check("the document is bound to its post (post, 1, body)",
     bound?.record_type === "post" && Number(bound.record_id) === 1 && bound.name === "body");

@@ -16,6 +16,13 @@
 //! Every request carries the grant, so the routes keep no session and any
 //! process can serve any document.
 //!
+//! [`Yrby::grant_for`] names a document after a record and binds it to that
+//! record in `y_documents`, in the columns Laravel's polymorphic
+//! relationships use (`record_type`, `record_id`, plus `name` for the
+//! attribute). [`Yrby::state_for`], [`Yrby::document_for`] and
+//! [`Yrby::forget`] find it again from the record, and an app can declare its
+//! own `#[morph_to]` model over the table to relate the two.
+//!
 //! Register [`YrbyServiceProvider`] in `src/app.rs`. A document's changes go
 //! out on a private channel named after its key (see [`Yrby::channel`]), so
 //! authorize that channel in `src/routes/channels.rs` the way you authorize

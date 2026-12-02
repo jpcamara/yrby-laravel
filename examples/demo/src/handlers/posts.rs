@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use yrby_laravel::Yrby;
 
 use crate::config::{Grants, ReverbClient};
-use crate::models::{Post, PostPolicy, User};
+use crate::models::{Document, Post, PostPolicy, User};
 
 /// `GET /`: the posts the signed-in user's team can edit, and which of them
 /// someone has written in.
@@ -44,6 +44,19 @@ pub async fn show(
             reverb_port => reverb.port,
         },
     ))
+}
+
+/// `GET /posts/{post}/documents`: the yrby documents bound to this post,
+/// through the app's own polymorphic relationship (see `models::Document`).
+pub async fn documents(user: Authenticated<User>, post: Post) -> laravel::Result<Json<Value>> {
+    user.authorize(PostPolicy::edit, &post).await?;
+    let documents = post.documents().order_by(Document::id.asc()).get().await?;
+    Ok(Json(json!(
+        documents
+            .iter()
+            .map(|document| json!({ "name": document.name, "key": document.key }))
+            .collect::<Vec<_>>()
+    )))
 }
 
 /// `GET /posts/{post}/grant`: a grant that opens this post's body, for

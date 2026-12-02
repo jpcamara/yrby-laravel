@@ -58,17 +58,3 @@ pub async fn documents(user: Authenticated<User>, post: Post) -> laravel::Result
             .collect::<Vec<_>>()
     )))
 }
-
-/// `POST /posts/{post}/body`: the post's body, as a yrby document. The
-/// editor page sends every change here, so every change is checked against
-/// the session and the policy: a guest gets a `401`, and someone who may not
-/// edit the post, or no longer may, a `403`.
-pub async fn body(
-    user: Authenticated<User>,
-    post: Post,
-    yrby: Inject<Yrby>,
-    request: Request,
-) -> laravel::Result<Json<Value>> {
-    user.authorize(PostPolicy::edit, &post).await?;
-    yrby.sync_for(&post, "body", &request).await
-}

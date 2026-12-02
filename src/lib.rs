@@ -53,6 +53,7 @@
 //! });
 //! ```
 
+mod routes;
 mod store;
 
 use std::sync::Arc;
@@ -69,6 +70,7 @@ use serde_json::{Value, json};
 use yrby_core::engine::{DocumentAuthorizer, DocumentEngine, EngineError, Identity, Relay};
 use yrby_core::store::DocumentStore;
 
+pub use routes::{DocumentChannels, DocumentRoutes};
 pub use store::{DatabaseStore, Document};
 
 /// The broadcast event a relayed change arrives as.

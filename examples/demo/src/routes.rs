@@ -1,9 +1,10 @@
 use laravel::auth::RedirectIfAuthenticated;
 use laravel::broadcast::Channels;
 use laravel::prelude::*;
+use yrby_laravel::{DocumentChannels, DocumentRoutes};
 
 use crate::handlers::{auth, posts};
-use crate::models::{Post, PostPolicy, User};
+use crate::models::PostPolicy;
 
 pub fn web(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -14,18 +15,14 @@ pub fn web(route: &mut Router) {
 
     route.get("/", posts::index);
     route.get("/posts/{post}", posts::show);
-    route.post("/posts/{post}/body", posts::body);
+    // The post's body, as a yrby document. Every change comes through here,
+    // so every change is checked against the session and the policy.
+    route.document("/posts/{post}/body", "body", PostPolicy::edit);
     route.get("/posts/{post}/documents", posts::documents);
 }
 
 pub fn channels(channel: &mut Channels) {
-    channel.private("yrby.post.{post}.body", may_edit);
-}
-
-/// A post's body is the document `post/{id}/body`, and its changes go out
-/// on this channel. Laravel runs this each time someone subscribes, so a
-/// person who leaves the team can't listen in again. It is the same policy
-/// the body's route checks.
-async fn may_edit(post: Post, user: Authenticated<User>) -> laravel::Result<bool> {
-    user.can(PostPolicy::edit, &post).await
+    // The post's body broadcasts on `yrby.post.{post}.body`. Laravel checks
+    // the policy each time someone subscribes.
+    channel.document("body", PostPolicy::edit);
 }

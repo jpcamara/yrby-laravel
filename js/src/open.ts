@@ -17,6 +17,11 @@ export interface OpenDocumentOptions {
   user?: Record<string, unknown>;
   /** The document's attribute. Defaults to the one the grant names. */
   name?: string;
+  /**
+   * SPIKE: the document's own sync route, guarded by the app's session. With
+   * it there is no grant: `grantUrl` is ignored and `name` is required.
+   */
+  documentUrl?: string;
   /** Where yrby-laravel's routes live. Defaults to `/api/yrby`. */
   endpoint?: string;
   /** Extra headers for the grant request and yrby's routes. */
@@ -68,10 +73,16 @@ export async function openDocument(grantUrl: string, options: OpenDocumentOption
   if (!echo) throw new Error("openDocument needs a Laravel Echo instance: pass { echo } or set window.Echo");
   const request = options.fetch ?? fetch.bind(globalThis);
 
-  const response = await request(grantUrl, { headers: { accept: "application/json", ...options.headers } });
-  if (!response.ok) throw new GrantRefused(response.status);
-  const { grant } = (await response.json()) as { grant: string };
-  const name = options.name ?? attributeOf(grant);
+  let grant: string;
+  let named: string | undefined;
+  if (options.documentUrl) {
+    grant = options.documentUrl;
+  } else {
+    const response = await request(grantUrl, { headers: { accept: "application/json", ...options.headers } });
+    if (!response.ok) throw new GrantRefused(response.status);
+    ({ grant, name: named } = (await response.json()) as { grant: string; name?: string });
+  }
+  const name = options.name ?? named ?? attributeOf(grant);
   if (!name) throw new Error("openDocument couldn't read the attribute from the grant: pass { name }");
 
   let store = stores.get(echo);
@@ -80,7 +91,7 @@ export async function openDocument(grantUrl: string, options: OpenDocumentOption
     stores.set(echo, (store = DocumentSessionStore.for(consumer)));
   }
   // `refresh` lets the session fetch a new grant when this one expires.
-  const lease = store.acquire({ channel: "yrby", grant, name, refresh: grantUrl });
+  const lease = store.acquire({ channel: "yrby", grant, name, ...(options.documentUrl ? {} : { refresh: grantUrl }) });
   const { session } = lease;
   const { awareness } = session.provider;
   if (options.user) lease.setPresence({ user: options.user });

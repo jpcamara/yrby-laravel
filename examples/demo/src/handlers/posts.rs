@@ -59,3 +59,28 @@ pub async fn grant(
     let grant = yrby.grant_for(&post, "body", grants.ttl).await?;
     Ok(Json(json!({ "grant": grant })))
 }
+
+/// SPIKE. `GET /posts/{post}/signed`: a temporary signed URL for this post's
+/// body, in place of a grant.
+pub async fn signed(
+    user: Authenticated<User>,
+    post: Post,
+    yrby: Inject<Yrby>,
+    grants: Section<Grants>,
+) -> laravel::Result<Json<Value>> {
+    user.authorize(PostPolicy::edit, &post).await?;
+    let url = yrby.signed_url_for(&post, "body", grants.ttl).await?;
+    Ok(Json(json!({ "grant": url, "name": "body" })))
+}
+
+/// SPIKE. `POST /posts/{post}/sync`: no grant at all. Every request is checked
+/// against the session and the policy.
+pub async fn sync(
+    user: Authenticated<User>,
+    post: Post,
+    yrby: Inject<Yrby>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    user.authorize(PostPolicy::edit, &post).await?;
+    yrby.sync_for(&post, "body", &request).await
+}

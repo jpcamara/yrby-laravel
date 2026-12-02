@@ -33,6 +33,8 @@ mod store;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::broadcast;
 use laravel::config::{Config, Env, Section};
 use laravel::container::{Inject, Registrar};
@@ -87,6 +89,11 @@ impl ServiceProvider for YrbyServiceProvider {
         app.routing().api(|route| {
             route.post("/yrby/open", open);
             route.post("/yrby/message", message);
+            // SPIKE: a document addressed by a temporary signed URL, in
+            // place of a grant in the request body.
+            route
+                .post("/yrby/documents/{document}", signed_sync)
+                .middleware(laravel::http::middleware::ValidateSignature);
         });
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
@@ -215,6 +222,84 @@ impl Yrby {
         name
     }
 
+    // SPIKE ------------------------------------------------------------------
+
+    /// Handle one sync request for the document `key`, for a caller that has
+    /// already decided this request may touch it. The body is
+    /// `{"op": "open"}`, answered with `{channel, handshake}`, or
+    /// `{"op": "message", "data": {...}}`, answered with the replies.
+    pub async fn sync(&self, key: &str, request: &Request) -> laravel::Result<Json<Value>> {
+        let socket = request
+            .header("x-socket-id")
+            .filter(|socket| !socket.is_empty())
+            .map(str::to_string);
+        let body: SyncRequest = parse_body(request)?;
+        let engine = DocumentEngine::new(
+            self.store.clone(),
+            Arc::new(ReverbRelay { socket }),
+            Arc::new(Trusted),
+        );
+        match body.op.as_str() {
+            "open" => {
+                let opened = engine
+                    .open(&Identity::default(), key, "")
+                    .await
+                    .map_err(|error| laravel::Error::msg(error.to_string()))?
+                    .or_abort(403)?;
+                Ok(Json(json!({
+                    "channel": Yrby::channel(&opened.key),
+                    "handshake": opened.handshake,
+                })))
+            }
+            "message" => {
+                let replies = engine
+                    .receive(key, &body.data)
+                    .await
+                    .map_err(|error| laravel::Error::msg(error.to_string()))?;
+                Ok(Json(Value::Array(replies)))
+            }
+            _ => Err(laravel::abort(400)),
+        }
+    }
+
+    /// [`sync`](Self::sync) for attribute `name` of `record`, binding the
+    /// document to the record on the way.
+    pub async fn sync_for<M: Model<Key = i64>>(
+        &self,
+        record: &M,
+        name: &str,
+        request: &Request,
+    ) -> laravel::Result<Json<Value>> {
+        let key = Self::key_for(record, name);
+        self.store
+            .bind(&key, M::META.morph, *M::META.key.get(record), name)
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        self.sync(&key, request).await
+    }
+
+    /// A URL that lets its holder sync attribute `name` of `record` for
+    /// `ttl_seconds`: Laravel's temporary signed route, signed with `APP_KEY`.
+    pub async fn signed_url_for<M: Model<Key = i64>>(
+        &self,
+        record: &M,
+        name: &str,
+        ttl_seconds: i64,
+    ) -> laravel::Result<String> {
+        let key = Self::key_for(record, name);
+        self.store
+            .bind(&key, M::META.morph, *M::META.key.get(record), name)
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        laravel::url::temporary_signed_route(
+            signed_sync,
+            ttl_seconds.seconds(),
+            URL_SAFE_NO_PAD.encode(&key),
+        )
+    }
+
+    // ------------------------------------------------------------------------
+
     fn engine(&self, socket: Option<String>) -> DocumentEngine {
         DocumentEngine::new(
             self.store.clone(),
@@ -279,6 +364,39 @@ pub const UPDATE_PART_EVENT: &str = "update-part";
 pub const MAX_PART_CHARS: usize = 6_000;
 
 static PART_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// SPIKE: the engine's authorizer when the route has already authorized the
+// request. It is handed the document's key where a grant would go.
+struct Trusted;
+
+#[async_trait]
+impl yrby_core::engine::DocumentAuthorizer for Trusted {
+    async fn authorize(&self, _identity: &Identity, key: &str, _name: &str) -> Option<String> {
+        Some(key.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+struct SyncRequest {
+    op: String,
+    #[serde(default)]
+    data: Value,
+}
+
+/// SPIKE: `POST /api/yrby/documents/{document}?expires=…&signature=…`. The
+/// signature middleware has already checked the URL, which names the document.
+pub async fn signed_sync(
+    Params(document): Params<String>,
+    yrby: Inject<Yrby>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    let key = URL_SAFE_NO_PAD
+        .decode(&document)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .or_abort(404)?;
+    yrby.sync(&key, &request).await
+}
 
 #[derive(Deserialize)]
 struct OpenRequest {

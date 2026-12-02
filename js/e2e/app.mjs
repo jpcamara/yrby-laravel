@@ -49,7 +49,7 @@ const env = {
   YRBY_COMPACT_EVERY: String(COMPACT_EVERY),
   // ENCRYPT=1 runs the app with documents encrypted at rest.
   YRBY_ENCRYPT: process.env.ENCRYPT ? "true" : "false",
-  // GRANT_TTL=2 makes the demo's grants last two seconds, to watch pages renew them.
+  // SPIKE: how long the demo's grants and signed URLs last, in seconds.
   GRANT_TTL: process.env.GRANT_TTL ?? "3600",
   DB_CONNECTION: BACKEND,
   DATABASE_URL,

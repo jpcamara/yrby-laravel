@@ -103,10 +103,10 @@ class LaravelSubscription implements CableSubscription {
         for (const reply of replies) this.handlers.received?.(reply);
       })
       .catch((error) => {
-        // The app no longer accepts this grant: it expired, or access was
-        // taken away. Say so, as a refused subscription would, so the session
-        // fetches a new grant if it has somewhere to get one. Without this,
-        // the change was resent with the dead grant forever and never saved.
+        // The app no longer accepts this grant (it expired, or access was
+        // taken away). Say so, as a refused subscription would: the session
+        // then fetches a new grant if it has somewhere to get one. Before
+        // this, the change was resent with the dead grant forever.
         if (error instanceof RejectedError && !this.#stopped) {
           this.#stopped = true;
           clearTimeout(this.#retryTimer);
@@ -207,19 +207,30 @@ class LaravelSubscription implements CableSubscription {
     this.#retryTimer = setTimeout(() => void this.#open(), delay);
   }
 
+  // SPIKE: a "grant" that is a URL names the document's own sync route (a
+  // temporary signed URL, or a route the app guards with its session). Then
+  // both requests go to it, told apart by `op`.
+  get #documentUrl(): string | null {
+    return /^(\/|https?:)/.test(this.grant) ? this.grant : null;
+  }
+
   async #post(path: string, body: object): Promise<any> {
     const socket = this.opts.echo.socketId();
-    const response = await this.#fetch(`${this.#endpoint}/${path}`, {
+    const documentUrl = this.#documentUrl;
+    const csrf = typeof document === "undefined" ? null
+      : document.querySelector('meta[name="csrf-token"]')?.getAttribute("content");
+    const response = await this.#fetch(documentUrl ?? `${this.#endpoint}/${path}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         accept: "application/json",
         ...(socket ? { "x-socket-id": socket } : {}),
+        ...(documentUrl && csrf ? { "x-csrf-token": csrf } : {}),
         ...this.opts.headers,
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify(documentUrl ? { op: path, data: (body as { data?: unknown }).data } : body),
     });
-    if (response.status === 403) throw new RejectedError("grant refused");
+    if (response.status === 401 || response.status === 403 || response.status === 419) throw new RejectedError("refused");
     if (!response.ok) throw new Error(`yrby-laravel ${path}: HTTP ${response.status}`);
     return response.json();
   }

@@ -1,7 +1,6 @@
 use laravel::config::Section;
 
-/// How long the demo's grants last, in seconds. An hour unless GRANT_TTL says
-/// otherwise; the tests set a few seconds to watch a page renew its grant.
+/// SPIKE: how long the demo's grants and signed URLs last, in seconds.
 #[derive(Clone, Section)]
 pub struct Grants {
     #[env("GRANT_TTL", default = 3600)]

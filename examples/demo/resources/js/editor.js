@@ -31,7 +31,11 @@ const user = { name: userName, color: colors[userName.length % colors.length] };
 // signed-in person may not edit.
 let opened;
 try {
-  opened = await openDocument(`/posts/${postId}/grant`, { echo, user });
+  // SPIKE: ?mode=signed uses a temporary signed URL, ?mode=session no grant.
+  const mode = new URLSearchParams(location.search).get("mode") ?? "grant";
+  opened = mode === "session"
+    ? await openDocument("", { echo, user, name: "body", documentUrl: `/posts/${postId}/sync` })
+    : await openDocument(`/posts/${postId}/${mode === "signed" ? "signed" : "grant"}`, { echo, user });
 } catch (error) {
   status.textContent = error.status ? `no access (${error.status})` : "couldn't open the document";
   throw error;

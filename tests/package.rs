@@ -157,8 +157,7 @@ async fn open_answers_the_channel_and_a_handshake(app: Application) {
         .await;
     response.assert_ok();
     let body: Value = response.json();
-    assert_eq!(body["channel"], Yrby::new(SECRET).channel("posts/1/body"));
-    assert!(body["channel"].as_str().unwrap().starts_with("yrby."));
+    assert_eq!(body["channel"], "yrby.posts.1.body");
     assert!(body["handshake"]["update"].is_string());
 }
 
@@ -200,8 +199,7 @@ async fn a_change_is_stored_relayed_to_others_and_acked(app: Application) {
 
     let sent = broadcasts.broadcast_named(yrby_laravel::UPDATE_EVENT);
     assert_eq!(sent.len(), 1);
-    let channel = format!("private-{}", Yrby::new(SECRET).channel("posts/1/body"));
-    assert_eq!(sent[0].channels, [channel]);
+    assert_eq!(sent[0].channels, ["private-yrby.posts.1.body"]);
     assert_eq!(sent[0].socket.as_deref(), Some("123.456"));
     assert_eq!(sent[0].payload["update"], update);
 
@@ -349,4 +347,27 @@ async fn a_document_larger_than_64_kb_is_stored_and_compacted(app: Application) 
     // The fourth change compacted the first four, the big one included.
     assert_eq!(tail_rows().await, 1);
     assert_eq!(loaded(&app).await, format!("{big}abcd"));
+}
+
+#[test]
+fn a_channel_is_named_after_its_documents_key() {
+    assert_eq!(Yrby::channel("posts/42/body"), "yrby.posts.42.body");
+    // Anything else is escaped, so two keys never share a channel.
+    assert_eq!(Yrby::channel("a.b"), "yrby.a=2Eb");
+    assert_ne!(Yrby::channel("a.b"), Yrby::channel("a/b"));
+    assert_eq!(
+        Yrby::channel("Admin::Post/7/body"),
+        "yrby.Admin=3A=3APost.7.body"
+    );
+    assert_eq!(Yrby::channel("x=y"), "yrby.x=3Dy");
+}
+
+#[laravel::test(app = create)]
+async fn open_refuses_a_key_too_long_for_a_channel_name(app: Application) {
+    let key = "k".repeat(200);
+    app.post("/api/yrby/open")
+        .header("content-type", "application/json")
+        .body(json!({ "grant": grant(&key), "name": "body" }).to_string())
+        .await
+        .assert_status(500);
 }

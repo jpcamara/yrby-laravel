@@ -3,7 +3,7 @@ use laravel::broadcast::Channels;
 use laravel::prelude::*;
 
 use crate::handlers::{auth, posts};
-use crate::models::User;
+use crate::models::{Post, PostPolicy, User};
 
 pub fn web(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -18,11 +18,12 @@ pub fn web(route: &mut Router) {
 }
 
 pub fn channels(channel: &mut Channels) {
-    channel.private("yrby.{token}", signed_in);
+    channel.private("yrby.posts.{post}.body", may_edit);
 }
 
-/// A document's channel name can't be guessed, and only a grant reveals it.
-/// On top of that, only someone signed in may subscribe.
-async fn signed_in(_user: Authenticated<User>) -> bool {
-    true
+/// A post's body is the document `posts/{id}/body`, and its changes go out
+/// on this channel. Laravel runs this each time someone subscribes, so a
+/// person who leaves the team can't listen in again.
+async fn may_edit(post: Post, user: Authenticated<User>) -> laravel::Result<bool> {
+    user.can(PostPolicy::edit, &post).await
 }

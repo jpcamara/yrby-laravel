@@ -72,23 +72,31 @@ pub fn configure() -> ApplicationBuilder {
 }
 ```
 
+A document's changes go out on a private channel named after its key: the
+document `posts/42/body` broadcasts on `yrby.posts.42.body`. So you authorize
+it like any other Laravel channel, with the record and the user. Laravel runs
+the callback each time someone subscribes:
+
 ```rust
 // src/routes.rs
 pub fn channels(channel: &mut Channels) {
-    channel.private("yrby.{token}", signed_in);
+    channel.private("yrby.posts.{post}.body", may_edit);
 }
 
-/// A document's channel name can't be guessed, and only a grant reveals it.
-/// On top of that, only someone signed in may subscribe.
-async fn signed_in(_user: Authenticated<User>) -> bool {
-    true
+/// A post's body is the document `posts/{id}/body`, and its changes go out
+/// on this channel. Laravel runs this each time someone subscribes, so a
+/// person who leaves the team can't listen in again.
+async fn may_edit(post: Post, user: Authenticated<User>) -> laravel::Result<bool> {
+    user.can(PostPolicy::edit, &post).await
 }
 ```
 
-The provider adds two routes, `POST /api/yrby/open` and
+The channel's name is no secret, so this callback is what keeps a document's
+changes private. Laravel refuses any channel you haven't registered.
+
+The provider also adds two routes, `POST /api/yrby/open` and
 `POST /api/yrby/message`, and a migration for two tables. You don't call the
-routes yourself; the browser package does. If anyone may subscribe, pass
-`yrby_laravel::authorize_channel` in place of `signed_in`.
+routes yourself; the browser package does.
 
 ### 4. Create the tables
 
@@ -251,8 +259,9 @@ another (the password is `password`), and open "Team notes" in both.
   - someone on another team is refused the page and the grant;
   - signing out works.
 - **From Node clients** (`npm run e2e`): catching up after a disconnect, large
-  pastes, compaction, a forged grant being refused, and a guest being refused
-  the channel.
+  pastes, compaction, a forged grant being refused, and who may join a post's
+  channel: not a guest, not another team's member, and not someone who has
+  just left the team.
 - **Both** run in CI on SQLite and Postgres, using the built binary's
   `migrate`, `db:seed` and `reverb:start` commands (not the `laravel` CLI).
   The Node test also runs on MySQL and MariaDB.
@@ -298,7 +307,10 @@ LATENCY=1 npm run e2e          # also time keystrokes between two clients
 ## Not done yet
 
 - Encryption at rest, and binding a document to a record.
-- A document's channel name never expires, while grants do.
+- Cutting someone off at once. Access is checked when a grant is issued and
+  when someone joins the channel. A person who loses access keeps receiving
+  changes until their socket reconnects, and can keep sending them until
+  their grant expires, so keep grants short if that matters.
 - Someone who joins late doesn't see who is already there for up to 15
   seconds, because the published yrby-client doesn't answer a new peer's
   presence yet ([jpcamara/yrby#147](https://github.com/jpcamara/yrby/pull/147)).

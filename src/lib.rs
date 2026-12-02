@@ -16,11 +16,16 @@
 //! Every request carries the grant, so the routes keep no session and any
 //! process can serve any document.
 //!
-//! Register [`YrbyServiceProvider`] in `src/app.rs`, and authorize the channel
-//! in `src/routes/channels.rs` with [`authorize_channel`]:
+//! Register [`YrbyServiceProvider`] in `src/app.rs`. A document's changes go
+//! out on a private channel named after its key (see [`Yrby::channel`]), so
+//! authorize that channel in `src/routes/channels.rs` the way you authorize
+//! any other: with the record and the user. For documents keyed
+//! `posts/{id}/body`:
 //!
 //! ```ignore
-//! channel.private("yrby.{token}", yrby_laravel::authorize_channel);
+//! channel.private("yrby.posts.{post}.body", async |post: Post, user: Authenticated<User>| {
+//!     user.can(PostPolicy::edit, &post).await
+//! });
 //! ```
 
 mod store;
@@ -28,7 +33,6 @@ mod store;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use hmac::{Hmac, Mac};
 use laravel::broadcast;
 use laravel::config::{Config, Env, Section};
 use laravel::container::{Inject, Registrar};
@@ -36,7 +40,6 @@ use laravel::foundation::ServiceProvider;
 use laravel::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::Sha256;
 use yrby_core::engine::{DocumentEngine, EngineError, Identity, Relay};
 use yrby_core::grant::GrantSigner;
 
@@ -92,19 +95,20 @@ impl ServiceProvider for YrbyServiceProvider {
     }
 }
 
-/// The grant signer and channel naming, from `YRBY_SECRET`.
+/// The grant signer, from `YRBY_SECRET`, and the document store.
 #[derive(Clone)]
 pub struct Yrby {
     signer: GrantSigner,
-    secret: Arc<Vec<u8>>,
     store: Arc<DatabaseStore>,
 }
+
+/// Reverb's limit on a channel name, `private-` prefix included.
+const MAX_CHANNEL_NAME: usize = 164;
 
 impl Yrby {
     pub fn new(secret: &str) -> Self {
         Self {
             signer: GrantSigner::new(secret),
-            secret: Arc::new(secret.as_bytes().to_vec()),
             store: Arc::new(DatabaseStore::default()),
         }
     }
@@ -121,36 +125,39 @@ impl Yrby {
     }
 
     /// The private channel a document's changes go out on, without Pusher's
-    /// `private-` prefix. It is derived from the key with the secret, so only
-    /// a client the server opened the document for learns it.
-    pub fn channel(&self, key: &str) -> String {
-        let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret).expect("any key length");
-        mac.update(b"yrby-channel:");
-        mac.update(key.as_bytes());
-        format!("yrby.{}", hex::encode(&mac.finalize().into_bytes()[..16]))
+    /// `private-` prefix: `yrby.` and the key, with each `/` as a `.`. The
+    /// document `posts/42/body` broadcasts on `yrby.posts.42.body`, so the app
+    /// can register `yrby.posts.{post}.body` and authorize it with the post.
+    ///
+    /// The name is no secret. What protects a document's changes is the
+    /// app's callback for the channel, which Laravel runs each time someone
+    /// subscribes.
+    ///
+    /// Any other character that isn't a letter, a digit, `_` or `-` is written
+    /// as `=` and its byte in hex, so two keys never share a channel.
+    pub fn channel(key: &str) -> String {
+        let mut name = String::from("yrby.");
+        for byte in key.bytes() {
+            match byte {
+                b'/' => name.push('.'),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => name.push(byte as char),
+                _ => name.push_str(&format!("={byte:02X}")),
+            }
+        }
+        name
     }
 
     fn engine(&self, socket: Option<String>) -> DocumentEngine {
         DocumentEngine::new(
             self.store.clone(),
-            Arc::new(ReverbRelay {
-                yrby: self.clone(),
-                socket,
-            }),
+            Arc::new(ReverbRelay { socket }),
             Arc::new(self.signer.clone()),
         )
     }
 }
 
-/// Authorizes a subscription to a document's channel. Knowing the channel
-/// name is the capability: only [`open`] hands it out, after checking a grant.
-pub async fn authorize_channel() -> bool {
-    true
-}
-
 /// Sends a change to every subscriber except the socket that made it.
 struct ReverbRelay {
-    yrby: Yrby,
     socket: Option<String>,
 }
 
@@ -169,7 +176,7 @@ impl ReverbRelay {
 #[async_trait]
 impl Relay for ReverbRelay {
     async fn relay(&self, key: &str, message: String) -> Result<(), EngineError> {
-        let channel = self.yrby.channel(key);
+        let channel = Yrby::channel(key);
         let payload: Value = serde_json::from_str(&message)?;
         let Some(encoded) = payload
             .get("update")
@@ -233,8 +240,15 @@ pub async fn open(yrby: Inject<Yrby>, request: Request) -> laravel::Result<Json<
         .await
         .map_err(|error| laravel::Error::msg(error.to_string()))?
         .or_abort(403)?;
+    let channel = Yrby::channel(&opened.key);
+    if "private-".len() + channel.chars().count() > MAX_CHANNEL_NAME {
+        return Err(laravel::Error::msg(format!(
+            "yrby-laravel: the document key {:?} is too long for a channel name",
+            opened.key
+        )));
+    }
     Ok(Json(json!({
-        "channel": yrby.channel(&opened.key),
+        "channel": channel,
         "handshake": opened.handshake,
     })))
 }

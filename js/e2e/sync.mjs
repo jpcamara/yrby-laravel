@@ -21,7 +21,7 @@ import Echo from "laravel-echo";
 import Pusher from "pusher-js";
 import { DocumentSessionStore } from "yrby-client";
 import { createLaravelConsumer } from "../dist/index.js";
-import { APP, BACKEND, COMPACT_EVERY, REVERB_KEY, Tab, WS_PORT, documentId, sql, startApp } from "./app.mjs";
+import { APP, BACKEND, COMPACT_EVERY, REVERB_KEY, Tab, WS_PORT, documentId, exec, sql, startApp } from "./app.mjs";
 import { check, measureLatency, run, sleep, type, verbose, waitFor } from "./harness.mjs";
 
 const DOCUMENT = documentId(1);
@@ -98,12 +98,11 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   check("a guest gets no grant (401)", (await guest.grant(1)).refused === 401);
   const mallory = await new Tab().signIn("mallory@example.com");
   check("someone on another team gets no grant (403)", (await mallory.grant(1)).refused === 403);
-  const refusal = await guest.fetch("/broadcasting/auth", {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ socket_id: "1.2", channel_name: "private-yrby.0123456789abcdef0123456789abcdef" }),
-  });
-  check(`a guest can't join a document's channel (${refusal.status})`, [401, 403].includes(refusal.status));
+  // So is who may listen: the channel is named after the post, and the app's
+  // callback for it checks the same policy.
+  const guestJoin = await guest.join(1);
+  check(`a guest can't join the post's channel (${guestJoin})`, [401, 403].includes(guestJoin));
+  check("someone on another team can't join it, even knowing its name (403)", (await mallory.join(1)) === 403);
 
   const a = await client("a", "ada@example.com");
   const b = await client("b", "grace@example.com");
@@ -178,6 +177,13 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
     await waitFor("the timing clients open", () => live(ta) && live(tb));
     await measureLatency(`laravel HTTP + Reverb (${BACKEND})`, ta, tb);
   }
+
+  // Grace leaves the team. Her next grant request and her next attempt to join
+  // the channel are both refused.
+  check("while on the team, Grace may join the channel (200)", (await b.tab.join(1)) === 200);
+  exec("UPDATE users SET team_id = 2 WHERE email = 'grace@example.com'");
+  check("after leaving the team, Grace gets no grant (403)", (await b.tab.grant(1)).refused === 403);
+  check("and can't rejoin the post's channel (403)", (await b.tab.join(1)) === 403);
 
   for (const c of clients) c.echo.disconnect();
 });

@@ -36,11 +36,13 @@ impl ServiceProvider for YrbyServiceProvider {
 }
 ```
 
-## 2. A grant opens one document, and names its channel
+## 2. A grant opens one document, and its key names the channel
 
 `Yrby` signs grants with `yrby-core`'s `GrantSigner` (an HS256 JWT naming one
-document and one attribute, with an expiry). The channel name is an HMAC of
-the document's key, so a client can't guess another document's channel.
+document and one attribute, with an expiry). A document's changes go out on a
+private channel named after its key, so the app can register a pattern for it
+and authorize subscribers with the record, as it does for any other channel.
+The name is no secret; the app's callback is what protects it.
 
 ```rust
 // src/lib.rs
@@ -49,11 +51,18 @@ impl Yrby {
         self.signer.sign(key, name, ttl_seconds)
     }
 
-    pub fn channel(&self, key: &str) -> String {
-        let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret).expect("any key length");
-        mac.update(b"yrby-channel:");
-        mac.update(key.as_bytes());
-        format!("yrby.{}", hex::encode(&mac.finalize().into_bytes()[..16]))
+    /// `posts/42/body` broadcasts on `yrby.posts.42.body`.
+    pub fn channel(key: &str) -> String {
+        let mut name = String::from("yrby.");
+        for byte in key.bytes() {
+            match byte {
+                b'/' => name.push('.'),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => name.push(byte as char),
+                // Escaped, so two keys never share a channel.
+                _ => name.push_str(&format!("={byte:02X}")),
+            }
+        }
+        name
     }
 }
 ```
@@ -85,7 +94,7 @@ impl Yrby {
     fn engine(&self, socket: Option<String>) -> DocumentEngine {
         DocumentEngine::new(
             self.store.clone(),
-            Arc::new(ReverbRelay { yrby: self.clone(), socket }),
+            Arc::new(ReverbRelay { socket }),
             Arc::new(self.signer.clone()),
         )
     }

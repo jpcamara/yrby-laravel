@@ -89,6 +89,12 @@ export const sql = (query) => {
   const out = execFileSync("sqlite3", ["-json", SQLITE, query], { encoding: "utf8" }).trim();
   return out ? JSON.parse(out) : [];
 };
+/** Run a statement that changes the app's database. */
+export const exec = (statement) => {
+  if (MYSQL) mysql(DATABASE, statement);
+  else if (BACKEND === "postgres") psql(DATABASE, statement);
+  else execFileSync("sqlite3", [SQLITE, statement]);
+};
 // `key` is a reserved word in MySQL, so it is quoted the way each database wants.
 const KEY = MYSQL ? "`key`" : '"key"';
 export const documentId = (post) => `(SELECT id FROM y_documents WHERE ${KEY} = 'posts/${post}/body')`;
@@ -148,6 +154,16 @@ export class Tab {
       throw new Error(`sign-in as ${email} failed: ${response.status} -> ${response.headers.get("location")}`);
     }
     return this;
+  }
+
+  /** The status of asking to join a post's document channel, as Echo does for a socket. */
+  async join(post) {
+    const response = await this.fetch("/broadcasting/auth", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ socket_id: "1.2", channel_name: `private-yrby.posts.${post}.body` }),
+    });
+    return response.status;
   }
 
   /** The app's grant for a post, or the refusal's status. */

@@ -165,9 +165,10 @@ authorizes the document's private channel:
 <meta name="csrf-token" content="{{ csrf_token() }}">
 ```
 
-The script is [yrby-client](https://www.npmjs.com/package/yrby-client) with
-the consumer from this repo's `js/` folder (not on npm yet), over
-[Laravel Echo](https://laravel.com/docs/broadcasting#client-side-installation).
+The script needs one call from this repo's `js/` package (not on npm yet):
+`openDocument`, given the URL of your grant route. It fetches the grant, opens
+the document over [Laravel Echo](https://laravel.com/docs/broadcasting#client-side-installation),
+renews the grant when it expires, and tells everyone else who this person is.
 The demo binds a [Tiptap](https://tiptap.dev) editor; any editor with a Yjs
 binding works the same way.
 
@@ -179,8 +180,7 @@ import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
-import { DocumentSessionStore } from "yrby-client";
-import { createLaravelConsumer } from "yrby-laravel";
+import { openDocument } from "yrby-laravel";
 
 const echo = new Echo({
   broadcaster: "reverb",
@@ -191,33 +191,37 @@ const echo = new Echo({
   enabledTransports: ["ws"],
   Pusher,
 });
-const store = DocumentSessionStore.for(createLaravelConsumer({ echo }));
 
-// The app decides who gets a grant. `refresh` lets the session fetch a new
-// one when this one expires.
-const grantUrl = `/posts/${postId}/grant`;
-const { grant } = await (await fetch(grantUrl, { headers: { accept: "application/json" } })).json();
-const lease = store.acquire({ channel: "yrby", grant, name: "body", refresh: grantUrl });
-const { session } = lease;
-
-// Who this person is, for everyone else's cursors and presence lists.
 const user = { name: userName, color: "#2563eb" };
-lease.setPresence({ user });
+const { doc, provider } = await openDocument(`/posts/${postId}/grant`, { echo, user });
 
 const editor = new Editor({
   element,
   extensions: [
     // The document keeps its own history, so Tiptap's undo is turned off.
     StarterKit.configure({ undoRedo: false }),
-    Collaboration.configure({ document: session.doc }),
-    CollaborationCaret.configure({ provider: session.provider, user }),
+    Collaboration.configure({ document: doc }),
+    CollaborationCaret.configure({ provider, user }),
   ],
 });
 ```
 
-`session.doc` is a plain `Y.Doc` and `session.provider.awareness` is its
-presence, so you can also use them directly:
-`session.doc.getText("content").insert(0, "hello")`.
+`openDocument` gives back:
+
+| Field | What it is |
+|---|---|
+| `doc` | The shared `Y.Doc`. Bind your editor to it, or use it directly: `doc.getText("content").insert(0, "hello")`. |
+| `awareness` | Who else is here, and where their cursors are. |
+| `provider` | What editor bindings that ask for a "provider" want. Also `provider.status` and `provider.onStatusChange`. |
+| `synced` | A promise that resolves once the document has caught up with the server. |
+| `close()` | Stops syncing, after sending anything still unsaved. |
+
+If the app refuses the grant, it throws `GrantRefused` with the HTTP `status`
+(401 for a guest, 403 for someone not allowed). With `echo` left out it uses
+`window.Echo`. The package is a thin layer over
+[yrby-client](https://www.npmjs.com/package/yrby-client), which needs to be
+installed beside it; `createLaravelConsumer` is the piece underneath, for
+using yrby-client's own API.
 
 ### Reading a record's document
 
@@ -254,8 +258,9 @@ model over `y_documents`.
 | `YRBY_SECRET` | `.env` | none, required | Signs grants and derives channel names. Without it the app boots with a warning and yrby's routes fail. |
 | `YRBY_COMPACT_EVERY` | `.env` | `64` | How many changes a document collects before they're merged into its snapshot. |
 | `YRBY_ENCRYPT` | `.env` | `false` | Encrypt documents at rest. See below. |
-| `endpoint` | `createLaravelConsumer` | `/api/yrby` | Where the two routes live, if your API has a different prefix or host. |
-| `headers` | `createLaravelConsumer` | none | Extra headers on those requests. |
+| `endpoint` | `openDocument` | `/api/yrby` | Where the two routes live, if your API has a different prefix or host. |
+| `headers` | `openDocument` | none | Extra headers on the grant request and those routes. |
+| `name` | `openDocument` | from the grant | The document's attribute, if you need to override what the grant names. |
 
 ### Encryption at rest
 
@@ -358,7 +363,7 @@ LATENCY=1 npm run e2e          # also time keystrokes between two clients
 - Someone who joins late doesn't see who is already there for up to 15
   seconds, because the published yrby-client doesn't answer a new peer's
   presence yet ([jpcamara/yrby#147](https://github.com/jpcamara/yrby/pull/147)).
-  The demo page does it by hand; see `resources/js/editor.js`.
+  `openDocument` does it by hand until then.
 - Production Reverb: `reverb:start` is one process; Laravel's docs point
   production at managed Reverb on Laravel Cloud.
 

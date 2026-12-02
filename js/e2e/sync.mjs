@@ -177,7 +177,10 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   await waitFor("a's change is acknowledged", () => !va.session.provider.hasPending);
   await sleep(300);
   check(`a never hears its own change relayed back (heard ${a.heard.updates})`, a.heard.updates === 0);
-  check(`b hears a's change once (heard ${b.heard.updates})`, b.heard.updates === 1);
+  // At least once, not exactly once: the client resends a change that isn't
+  // acked within a second, and the server relays the resend too. Applying an
+  // update twice is harmless. A slow first request on CI did exactly that.
+  check(`b hears a's change (heard ${b.heard.updates})`, b.heard.updates >= 1);
 
   type(vb, " world");
   await waitFor("a sees b's typing", () => va.text() === "hello world");

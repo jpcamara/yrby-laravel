@@ -27,13 +27,6 @@ pub struct Post {
     pub updated_at: Timestamp,
 }
 
-impl Post {
-    /// The key of the yrby document that holds this post's body.
-    pub fn body_key(&self) -> String {
-        format!("posts/{}/body", self.id)
-    }
-}
-
 pub struct PostPolicy;
 
 #[policy]

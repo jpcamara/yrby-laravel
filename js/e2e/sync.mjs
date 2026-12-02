@@ -115,6 +115,9 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   await waitFor("b sees a's typing through Reverb", () => vb.text() === "hello");
   await waitFor("a's change is stored", () => sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${DOCUMENT}`)[0].n >= 1);
   await waitFor("a's change is acknowledged", () => !va.session.provider.hasPending);
+  const [bound] = sql("SELECT record_type, record_id, name FROM y_documents WHERE record_id = 1");
+  check("the document is bound to its post (post, 1, body)",
+    bound?.record_type === "post" && Number(bound.record_id) === 1 && bound.name === "body");
   await sleep(300);
   check(`a never hears its own change relayed back (heard ${a.heard.updates})`, a.heard.updates === 0);
   // At least once, not exactly once: the client resends a change that isn't

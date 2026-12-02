@@ -97,7 +97,7 @@ export const exec = (statement) => {
 };
 // `key` is a reserved word in MySQL, so it is quoted the way each database wants.
 const KEY = MYSQL ? "`key`" : '"key"';
-export const documentId = (post) => `(SELECT id FROM y_documents WHERE ${KEY} = 'posts/${post}/body')`;
+export const documentId = (post) => `(SELECT id FROM y_documents WHERE ${KEY} = 'post/${post}/body')`;
 
 /** Build the demo (and its page's JavaScript when `page` is set), then migrate, seed and start it. */
 export async function startApp({ page = false } = {}) {
@@ -161,7 +161,7 @@ export class Tab {
     const response = await this.fetch("/broadcasting/auth", {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ socket_id: "1.2", channel_name: `private-yrby.posts.${post}.body` }),
+      body: JSON.stringify({ socket_id: "1.2", channel_name: `private-yrby.post.${post}.body` }),
     });
     return response.status;
   }

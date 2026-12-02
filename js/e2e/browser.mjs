@@ -72,6 +72,13 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
   const [{ n }] = sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${documentId(1)}`);
   check(`the changes are in the database (${n} rows)`, Number(n) > 0);
 
+  const home = await person("Ada's other tab");
+  await home.goto(`${APP}/login`);
+  await signIn(home, "ada@example.com");
+  const drafts = await home.locator("li", { hasText: "has a draft" }).allTextContents();
+  check(`the posts page knows which post has been written in (${drafts.length})`,
+    drafts.length === 1 && drafts[0].includes("Team notes"));
+
   await ada.reload();
   await waitFor("after a reload, the document comes back from the database",
     async () => (await editorText(ada)) === "Hello from Ada. And from Grace.");

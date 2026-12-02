@@ -6,7 +6,7 @@
 </header>
 <ul>
     {% for post in posts %}
-    <li><a href="/posts/{{ post.id }}">{{ post.title }}</a></li>
+    <li><a href="/posts/{{ post.id }}">{{ post.title }}</a>{% if post.written %} <span class="muted">· has a draft</span>{% endif %}</li>
     {% else %}
     <li class="muted">Your team has no posts.</li>
     {% endfor %}

@@ -8,6 +8,20 @@ use laravel::db::{self, col, values};
 use yrby_core::compaction::{self, Compaction};
 use yrby_core::store::{DocumentStore, StoreError};
 
+/// A document's row, without its contents.
+#[derive(Debug, Clone, PartialEq, Eq, db::FromRow)]
+pub struct Document {
+    pub id: i64,
+    /// What the sync routes address it by, such as `post/42/body`.
+    pub key: String,
+    /// The record and attribute it holds, when it is bound to one.
+    pub record_type: Option<String>,
+    pub record_id: Option<i64>,
+    pub name: Option<String>,
+}
+
+const DOCUMENT_COLUMNS: [&str; 5] = ["id", "key", "record_type", "record_id", "name"];
+
 /// How many tail rows trigger a compaction, as in yrby-rails.
 pub const DEFAULT_COMPACT_EVERY: i64 = 64;
 
@@ -69,6 +83,102 @@ impl DatabaseStore {
         Self::document_id(key)
             .await?
             .ok_or_else(|| format!("document {key:?} vanished after insert").into())
+    }
+
+    /// Make sure the document `key` exists and records which attribute of
+    /// which record it holds, as yrby-rails' `Y::Document.for` does. A row
+    /// that only had a key (changes arrived before any binding) is adopted.
+    pub async fn bind(
+        &self,
+        key: &str,
+        record_type: &str,
+        record_id: i64,
+        name: &str,
+    ) -> Result<(), StoreError> {
+        let existing = db::table(DOCUMENTS)
+            .filter(col("key").eq(key))
+            .select(DOCUMENT_COLUMNS)
+            .first::<Document>()
+            .await
+            .map_err(error)?;
+        let now = laravel::now();
+        match existing {
+            Some(Document {
+                record_type: Some(_),
+                ..
+            }) => {}
+            Some(_) => {
+                db::table(DOCUMENTS)
+                    .filter(col("key").eq(key) & col("record_type").is_null())
+                    .update(values! {
+                        record_type: record_type,
+                        record_id: record_id,
+                        name: name,
+                        updated_at: now,
+                    })
+                    .await
+                    .map_err(error)?;
+            }
+            None => {
+                // Two racing binds both insert; the unique key makes one a no-op.
+                db::table(DOCUMENTS)
+                    .insert_or_ignore([values! {
+                        key: key,
+                        record_type: record_type,
+                        record_id: record_id,
+                        name: name,
+                        created_at: now.clone(),
+                        updated_at: now,
+                    }])
+                    .await
+                    .map_err(error)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The document that holds attribute `name` of a record, if there is one.
+    pub async fn bound(
+        &self,
+        record_type: &str,
+        record_id: i64,
+        name: &str,
+    ) -> Result<Option<Document>, StoreError> {
+        db::table(DOCUMENTS)
+            .filter(
+                col("record_type").eq(record_type)
+                    & col("record_id").eq(record_id)
+                    & col("name").eq(name),
+            )
+            .select(DOCUMENT_COLUMNS)
+            .first::<Document>()
+            .await
+            .map_err(error)
+    }
+
+    /// Delete the document `key` and every change stored for it.
+    pub async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        let key = key.to_string();
+        db::transaction(async |_| {
+            let Some(id) = db::table(DOCUMENTS)
+                .filter(col("key").eq(&key))
+                .value::<i64>("id")
+                .await?
+            else {
+                return Ok(());
+            };
+            db::table(UPDATES)
+                .filter(col("document_id").eq(id))
+                .delete()
+                .await?;
+            db::table(DOCUMENTS)
+                .filter(col("id").eq(id))
+                .delete()
+                .await?;
+            Ok(())
+        })
+        .await
+        .map_err(error)
     }
 
     /// The tail, read before the snapshot (see [`compaction::merged_state`]).

@@ -18,10 +18,10 @@ pub fn web(route: &mut Router) {
 }
 
 pub fn channels(channel: &mut Channels) {
-    channel.private("yrby.posts.{post}.body", may_edit);
+    channel.private("yrby.post.{post}.body", may_edit);
 }
 
-/// A post's body is the document `posts/{id}/body`, and its changes go out
+/// A post's body is the document `post/{id}/body`, and its changes go out
 /// on this channel. Laravel runs this each time someone subscribes, so a
 /// person who leaves the team can't listen in again.
 async fn may_edit(post: Post, user: Authenticated<User>) -> laravel::Result<bool> {

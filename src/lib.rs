@@ -19,11 +19,11 @@
 //! Register [`YrbyServiceProvider`] in `src/app.rs`. A document's changes go
 //! out on a private channel named after its key (see [`Yrby::channel`]), so
 //! authorize that channel in `src/routes/channels.rs` the way you authorize
-//! any other: with the record and the user. For documents keyed
-//! `posts/{id}/body`:
+//! any other: with the record and the user. For a post's body, which
+//! [`Yrby::grant_for`] keys `post/{id}/body`:
 //!
 //! ```ignore
-//! channel.private("yrby.posts.{post}.body", async |post: Post, user: Authenticated<User>| {
+//! channel.private("yrby.post.{post}.body", async |post: Post, user: Authenticated<User>| {
 //!     user.can(PostPolicy::edit, &post).await
 //! });
 //! ```
@@ -37,13 +37,15 @@ use laravel::broadcast;
 use laravel::config::{Config, Env, Section};
 use laravel::container::{Inject, Registrar};
 use laravel::foundation::ServiceProvider;
+use laravel::model::Model;
 use laravel::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use yrby_core::engine::{DocumentEngine, EngineError, Identity, Relay};
 use yrby_core::grant::GrantSigner;
+use yrby_core::store::DocumentStore;
 
-pub use store::DatabaseStore;
+pub use store::{DatabaseStore, Document};
 
 /// The broadcast event a relayed change arrives as.
 pub const UPDATE_EVENT: &str = "update";
@@ -124,10 +126,70 @@ impl Yrby {
         self.signer.sign(key, name, ttl_seconds)
     }
 
+    /// The key of the document that holds attribute `name` of `record`: the
+    /// model's morph name, its id and the attribute, such as `post/42/body`.
+    /// Its channel is then `yrby.post.42.body`.
+    pub fn key_for<M: Model>(record: &M, name: &str) -> String {
+        format!("{}/{}/{}", M::META.morph, M::META.key.get(record), name)
+    }
+
+    /// A grant for attribute `name` of `record`, like [`grant`](Self::grant)
+    /// with [`key_for`](Self::key_for). It also records which record and
+    /// attribute the document holds, so [`document_for`](Self::document_for)
+    /// and [`state_for`](Self::state_for) can find it.
+    pub async fn grant_for<M: Model<Key = i64>>(
+        &self,
+        record: &M,
+        name: &str,
+        ttl_seconds: i64,
+    ) -> laravel::Result<String> {
+        let key = Self::key_for(record, name);
+        self.store
+            .bind(&key, M::META.morph, *M::META.key.get(record), name)
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        Ok(self.grant(&key, name, ttl_seconds))
+    }
+
+    /// The document that holds attribute `name` of `record`, if anyone has
+    /// been granted it yet.
+    pub async fn document_for<M: Model<Key = i64>>(
+        &self,
+        record: &M,
+        name: &str,
+    ) -> laravel::Result<Option<Document>> {
+        self.store
+            .bound(M::META.morph, *M::META.key.get(record), name)
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))
+    }
+
+    /// The contents of attribute `name` of `record`, as one Yjs update, or
+    /// `None` if nothing has been written. Apply it to a `yrs::Doc` to read it.
+    pub async fn state_for<M: Model<Key = i64>>(
+        &self,
+        record: &M,
+        name: &str,
+    ) -> laravel::Result<Option<Vec<u8>>> {
+        self.store
+            .load(&Self::key_for(record, name))
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))
+    }
+
+    /// Delete the document that holds attribute `name` of `record`, with
+    /// every change stored for it. Call it when the record is deleted.
+    pub async fn forget<M: Model<Key = i64>>(&self, record: &M, name: &str) -> laravel::Result<()> {
+        self.store
+            .delete(&Self::key_for(record, name))
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))
+    }
+
     /// The private channel a document's changes go out on, without Pusher's
     /// `private-` prefix: `yrby.` and the key, with each `/` as a `.`. The
-    /// document `posts/42/body` broadcasts on `yrby.posts.42.body`, so the app
-    /// can register `yrby.posts.{post}.body` and authorize it with the post.
+    /// document `post/42/body` broadcasts on `yrby.post.42.body`, so the app
+    /// can register `yrby.post.{post}.body` and authorize it with the post.
     ///
     /// The name is no secret. What protects a document's changes is the
     /// app's callback for the channel, which Laravel runs each time someone

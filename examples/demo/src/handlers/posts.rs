@@ -8,15 +8,22 @@ use yrby_laravel::Yrby;
 use crate::config::ReverbClient;
 use crate::models::{Post, PostPolicy, User};
 
-/// `GET /`: the posts the signed-in user's team can edit.
+/// `GET /`: the posts the signed-in user's team can edit, and which of them
+/// someone has written in.
 #[laravel::auth::page(home)]
-pub async fn index(user: Authenticated<User>) -> laravel::Result<View> {
+pub async fn index(user: Authenticated<User>, yrby: Inject<Yrby>) -> laravel::Result<View> {
     let posts = Post::query()
         .filter(Post::team_id.eq(user.team_id))
         .order_by(Post::id.asc())
         .get()
         .await?;
-    Ok(view("posts", data! { posts, name => &user.name }))
+    let mut rows = Vec::new();
+    for post in &posts {
+        // The body lives in a yrby document bound to the post.
+        let written = yrby.state_for(post, "body").await?.is_some();
+        rows.push(json!({ "id": post.id, "title": post.title, "written": written }));
+    }
+    Ok(view("posts", data! { posts => rows, name => &user.name }))
 }
 
 /// `GET /posts/{post}`: the editor page.
@@ -48,7 +55,6 @@ pub async fn grant(
     yrby: Inject<Yrby>,
 ) -> laravel::Result<Json<Value>> {
     user.authorize(PostPolicy::edit, &post).await?;
-    Ok(Json(
-        json!({ "grant": yrby.grant(&post.body_key(), "body", 3600) }),
-    ))
+    let grant = yrby.grant_for(&post, "body", 3600).await?;
+    Ok(Json(json!({ "grant": grant })))
 }

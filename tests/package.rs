@@ -4,7 +4,8 @@ use laravel::broadcast;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
-use yrby_laravel::{Yrby, YrbyServiceProvider};
+use yrby_core::store::DocumentStore;
+use yrby_laravel::{DatabaseStore, Yrby, YrbyServiceProvider};
 use yrs::sync::{Message, SyncMessage};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -370,4 +371,93 @@ async fn open_refuses_a_key_too_long_for_a_channel_name(app: Application) {
         .body(json!({ "grant": grant(&key), "name": "body" }).to_string())
         .await
         .assert_status(500);
+}
+
+#[laravel::test(app = create)]
+async fn a_document_is_bound_to_a_record_and_found_by_it(_app: Application) {
+    let store = DatabaseStore::default();
+    assert_eq!(store.bound("post", 42, "body").await.unwrap(), None);
+
+    store
+        .bind("post/42/body", "post", 42, "body")
+        .await
+        .unwrap();
+    store
+        .bind("post/42/body", "post", 42, "body")
+        .await
+        .unwrap(); // again: nothing changes
+    store
+        .bind("post/42/notes", "post", 42, "notes")
+        .await
+        .unwrap();
+
+    let document = store
+        .bound("post", 42, "body")
+        .await
+        .unwrap()
+        .expect("bound");
+    assert_eq!(document.key, "post/42/body");
+    assert_eq!(document.record_type.as_deref(), Some("post"));
+    assert_eq!(document.record_id, Some(42));
+    assert_eq!(document.name.as_deref(), Some("body"));
+    assert_eq!(
+        store.bound("post", 42, "notes").await.unwrap().unwrap().key,
+        "post/42/notes"
+    );
+    assert_eq!(store.bound("post", 43, "body").await.unwrap(), None);
+    assert_eq!(store.bound("video", 42, "body").await.unwrap(), None);
+}
+
+#[laravel::test(app = create)]
+async fn a_document_written_before_it_was_bound_is_adopted(app: Application) {
+    // A change arrives for a key nothing has bound yet.
+    let (_, update) = typed("early");
+    app.post("/api/yrby/message")
+        .header("content-type", "application/json")
+        .body(json!({ "grant": grant("post/7/body"), "name": "body", "data": { "update": update, "id": 1 } }).to_string())
+        .await
+        .assert_ok();
+    let store = DatabaseStore::default();
+    assert_eq!(store.bound("post", 7, "body").await.unwrap(), None);
+
+    store.bind("post/7/body", "post", 7, "body").await.unwrap();
+
+    let document = store
+        .bound("post", 7, "body")
+        .await
+        .unwrap()
+        .expect("adopted");
+    assert_eq!(document.key, "post/7/body");
+    assert!(
+        store.load("post/7/body").await.unwrap().is_some(),
+        "its contents are still there"
+    );
+    let rows = laravel::db::query!("SELECT COUNT(*) FROM y_documents")
+        .scalar::<i64>()
+        .await
+        .unwrap();
+    assert_eq!(rows, Some(1), "the same row, not a second one");
+}
+
+#[laravel::test(app = create)]
+async fn deleting_a_document_removes_its_changes(app: Application) {
+    let (_, update) = typed("gone soon");
+    for key in ["post/1/body", "post/2/body"] {
+        app.post("/api/yrby/message")
+            .header("content-type", "application/json")
+            .body(json!({ "grant": grant(key), "name": "body", "data": { "update": update, "id": 1 } }).to_string())
+            .await
+            .assert_ok();
+    }
+    let store = DatabaseStore::default();
+
+    store.delete("post/1/body").await.unwrap();
+    store.delete("post/1/body").await.unwrap(); // already gone: fine
+
+    assert_eq!(store.load("post/1/body").await.unwrap(), None);
+    assert!(
+        store.load("post/2/body").await.unwrap().is_some(),
+        "other documents stay"
+    );
+    assert_eq!(tail_rows().await, 1);
 }

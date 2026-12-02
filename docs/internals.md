@@ -51,7 +51,7 @@ impl Yrby {
         self.signer.sign(key, name, ttl_seconds)
     }
 
-    /// `posts/42/body` broadcasts on `yrby.posts.42.body`.
+    /// `post/42/body` broadcasts on `yrby.post.42.body`.
     pub fn channel(key: &str) -> String {
         let mut name = String::from("yrby.");
         for byte in key.bytes() {

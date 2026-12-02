@@ -73,17 +73,18 @@ pub fn configure() -> ApplicationBuilder {
 ```
 
 A document's changes go out on a private channel named after its key: the
-document `posts/42/body` broadcasts on `yrby.posts.42.body`. So you authorize
+body of post 42 is the document `post/42/body`, which broadcasts on
+`yrby.post.42.body`. So you authorize
 it like any other Laravel channel, with the record and the user. Laravel runs
 the callback each time someone subscribes:
 
 ```rust
 // src/routes.rs
 pub fn channels(channel: &mut Channels) {
-    channel.private("yrby.posts.{post}.body", may_edit);
+    channel.private("yrby.post.{post}.body", may_edit);
 }
 
-/// A post's body is the document `posts/{id}/body`, and its changes go out
+/// A post's body is the document `post/{id}/body`, and its changes go out
 /// on this channel. Laravel runs this each time someone subscribes, so a
 /// person who leaves the team can't listen in again.
 async fn may_edit(post: Post, user: Authenticated<User>) -> laravel::Result<bool> {
@@ -123,13 +124,6 @@ impl PostPolicy {
         user.team_id == post.team_id
     }
 }
-
-impl Post {
-    /// The key of the yrby document that holds this post's body.
-    pub fn body_key(&self) -> String {
-        format!("posts/{}/body", self.id)
-    }
-}
 ```
 
 The grant route checks that policy. A guest gets a `401`, and someone on
@@ -143,14 +137,16 @@ pub async fn grant(
     yrby: Inject<Yrby>,
 ) -> laravel::Result<Json<Value>> {
     user.authorize(PostPolicy::edit, &post).await?;
-    Ok(Json(
-        json!({ "grant": yrby.grant(&post.body_key(), "body", 3600) }),
-    ))
+    let grant = yrby.grant_for(&post, "body", 3600).await?;
+    Ok(Json(json!({ "grant": grant })))
 }
 ```
 
-`yrby.grant(key, name, seconds)` takes the document's key (any string that
-names it), an attribute name, and how long the grant lasts.
+`grant_for(&record, name, seconds)` names the document after the record: the
+model's morph name, its id and the attribute, so `post/42/body`. It also
+records that binding, which is how the app finds the document later (see
+[Reading a record's document](#reading-a-records-document)). For a document
+that belongs to no record, `yrby.grant(key, name, seconds)` takes any key.
 
 ### 6. Run the app and Reverb
 
@@ -223,6 +219,34 @@ const editor = new Editor({
 presence, so you can also use them directly:
 `session.doc.getText("content").insert(0, "hello")`.
 
+### Reading a record's document
+
+Because `grant_for` binds the document to its record, the app can find it
+from Rust. The demo's posts page marks the posts someone has written in:
+
+```rust
+// src/handlers/posts.rs
+for post in &posts {
+    // The body lives in a yrby document bound to the post.
+    let written = yrby.state_for(post, "body").await?.is_some();
+    rows.push(json!({ "id": post.id, "title": post.title, "written": written }));
+}
+```
+
+| Call | Gives you |
+|---|---|
+| `yrby.state_for(&post, "body")` | The contents as one Yjs update, or `None`. Apply it to a `yrs::Doc` to read it. |
+| `yrby.document_for(&post, "body")` | The document's row: its id, key, and the record it's bound to. |
+| `yrby.forget(&post, "body")` | Deletes the document and every change stored for it. Call it when the record is deleted. |
+| `Yrby::key_for(&post, "body")` | The key, `post/42/body`. |
+
+The binding is stored in `y_documents` as `record_type`, `record_id` and
+`name`, the columns Laravel's polymorphic relationships use. The record's
+key has to be an integer for now. Laravel's typed relationships need an enum
+that lists every parent model, which a package can't know, so there is no
+`post.document()` relation here. An app that wants one can define its own
+model over `y_documents`.
+
 ### Settings
 
 | Setting | Where | Default | What it does |
@@ -261,7 +285,7 @@ another (the password is `password`), and open "Team notes" in both.
 - **From Node clients** (`npm run e2e`): catching up after a disconnect, large
   pastes, compaction, a forged grant being refused, and who may join a post's
   channel: not a guest, not another team's member, and not someone who has
-  just left the team.
+  just left the team. It also checks that a document is bound to its post.
 - **Both** run in CI on SQLite and Postgres, using the built binary's
   `migrate`, `db:seed` and `reverb:start` commands (not the `laravel` CLI).
   The Node test also runs on MySQL and MariaDB.
@@ -279,8 +303,7 @@ relays them through Reverb:
   the tab that sent it, and answers with an acknowledgment.
 
 Documents live in two tables, `y_documents` and `y_document_updates`, laid
-out like the ones in yrby's Rails engine, without its columns that tie a
-document to a record.
+out like the ones in yrby's Rails engine.
 
 [docs/internals.md](docs/internals.md) walks through the Rust code: the
 provider, the engine's store-relay-ack order, compaction, and the Reverb
@@ -306,7 +329,7 @@ LATENCY=1 npm run e2e          # also time keystrokes between two clients
 
 ## Not done yet
 
-- Encryption at rest, and binding a document to a record.
+- Encryption at rest.
 - Cutting someone off at once. Access is checked when a grant is issued and
   when someone joins the channel. A person who loses access keeps receiving
   changes until their socket reconnects, and can keep sending them until

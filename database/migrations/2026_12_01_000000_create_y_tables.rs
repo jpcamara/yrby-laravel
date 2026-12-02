@@ -1,15 +1,20 @@
 use laravel::db::{self, AnyTransaction, Driver};
 
-// yrby-rails' two tables, without the columns that tie a document to a
-// record (record_type, record_id, name), which this crate doesn't use yet.
+// yrby-rails' two tables. A document is found by its key, and may also record
+// which attribute (name) of which record (record_type, record_id) it holds.
 pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("y_documents", |table| {
             table.id();
             table.string("key").unique();
+            table.nullable_morphs("record");
+            table.string("name").nullable();
             table.binary("state").nullable();
             table.binary("state_vector").nullable();
             table.timestamps();
+            // One document per attribute of a record. Rows with no record
+            // hold nulls here, which a unique index doesn't compare.
+            table.unique(["record_type", "record_id", "name"]);
         })
         .await?;
     tx.schema()

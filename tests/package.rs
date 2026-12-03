@@ -12,13 +12,18 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use yrby_core::store::DocumentStore;
+use yrby_laravel::render::{Content, escape_attr};
 use yrby_laravel::{
-    Collaborative, DatabaseStore, DocumentOptions, DocumentRoutes, Yrby, YrbyServiceProvider,
+    Collaborative, DatabaseStore, DocumentOptions, DocumentRoutes, Lexical, ProseMirror, Yrby,
+    YrbyServiceProvider,
 };
 use yrs::sync::{Message, SyncMessage};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
+use yrs::{
+    Doc, GetString, ReadTxn, StateVector, Text, Transact, Update, Xml, XmlElementPrelim,
+    XmlFragment, XmlTextPrelim,
+};
 
 /// The app's side of things. yrby-laravel adds no routes: an app owns one
 /// per document, decides there who may use it, and hands the request over.
@@ -1173,4 +1178,111 @@ async fn append_stores_a_change_without_telling_anyone(_app: Application) {
     let state = yrby.state_for(&post, "body").await.unwrap().unwrap();
     assert_eq!(text_of(&state), "imported text");
     assert!(yrby.document_for(&post, "body").await.unwrap().is_some());
+}
+
+// As `Y::Tiptap.new(post.collaborative_document(:body).y_doc).to_html` does
+// in Rails.
+#[laravel::test(app = create)]
+async fn a_stored_document_reads_as_html_and_as_text(_app: Application) {
+    let yrby = Yrby::new();
+    let post = laravel::model::create!(Post { title: "Notes" })
+        .await
+        .unwrap();
+    let tiptap = ProseMirror::tiptap();
+
+    // Nobody has written in it yet.
+    let empty = yrby.y_doc_for(&post, "body").await.unwrap();
+    assert_eq!(tiptap.to_html(&empty), None);
+    assert_eq!(tiptap.to_text(&empty), None);
+
+    // What a Tiptap editor stores: a heading, a paragraph with a bold run,
+    // a task list, and a node of the app's own.
+    yrby.edit(&post, "body", |doc| {
+        let body = doc.get_or_insert_xml_fragment("default");
+        let mut txn = doc.transact_mut();
+        let heading = body.push_back(&mut txn, XmlElementPrelim::empty("heading"));
+        heading.insert_attribute(&mut txn, "level", 2);
+        heading.push_back(&mut txn, XmlTextPrelim::new("Plan"));
+
+        let paragraph = body.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+        let text = paragraph.push_back(&mut txn, XmlTextPrelim::new(""));
+        text.insert(&mut txn, 0, "Ship it <soon> & ");
+        let bold = yrs::types::Attrs::from([("bold".into(), yrs::Any::Bool(true))]);
+        text.insert_with_attributes(&mut txn, 17, "safely", bold);
+
+        let list = body.push_back(&mut txn, XmlElementPrelim::empty("taskList"));
+        let item = list.push_back(&mut txn, XmlElementPrelim::empty("taskItem"));
+        item.insert_attribute(&mut txn, "checked", true);
+        let task = item.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+        task.push_back(&mut txn, XmlTextPrelim::new("Write the tests"));
+
+        let callout = body.push_back(&mut txn, XmlElementPrelim::empty("callout"));
+        callout.insert_attribute(&mut txn, "kind", "warning");
+        let inside = callout.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+        inside.push_back(&mut txn, XmlTextPrelim::new("Mind the gap"));
+    })
+    .await
+    .unwrap()
+    .expect("a change");
+
+    let doc = yrby.y_doc_for(&post, "body").await.unwrap();
+    let task = concat!(
+        r#"<ul data-type="taskList"><li data-checked="true" data-type="taskItem">"#,
+        r#"<label><input type="checkbox" checked="checked"><span></span></label>"#,
+        "<div><p>Write the tests</p></div></li></ul>",
+    );
+    assert_eq!(
+        tiptap.to_html(&doc).unwrap(),
+        format!(
+            "<h2>Plan</h2><p>Ship it &lt;soon&gt; &amp; <strong>safely</strong></p>{task}<p>Mind the gap</p>"
+        )
+    );
+    assert_eq!(
+        tiptap.to_text(&doc).unwrap(),
+        "Plan\nShip it <soon> & safely\nWrite the tests\nMind the gap"
+    );
+
+    // The app's own node has no markup until a rule gives it some.
+    assert_eq!(tiptap.unknown_types(&doc), ["callout"]);
+    let with_callout = ProseMirror::tiptap().node("callout", Content::Blocks, |node| {
+        format!(
+            r#"<aside class="callout--{}">{}</aside>"#,
+            escape_attr(&node.text("kind").unwrap_or_default()),
+            node.content
+        )
+    });
+    assert!(with_callout.unknown_types(&doc).is_empty());
+    assert!(
+        with_callout
+            .to_html(&doc)
+            .unwrap()
+            .ends_with(r#"<aside class="callout--warning"><p>Mind the gap</p></aside>"#)
+    );
+
+    // A renderer for the other kind of editor says so instead of guessing.
+    assert_eq!(Lexical::lexxy().to_html_in(&doc, "default"), None);
+}
+
+#[laravel::test(app = create)]
+async fn a_document_declared_encrypted_reads_the_same_way(_app: Application) {
+    let yrby = Yrby::new();
+    let note = laravel::model::create!(Note { title: "Private" })
+        .await
+        .unwrap();
+
+    yrby.edit(&note, "body", |doc| {
+        let body = doc.get_or_insert_xml_fragment("default");
+        let mut txn = doc.transact_mut();
+        let paragraph = body.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+        paragraph.push_back(&mut txn, XmlTextPrelim::new("For your eyes only"));
+    })
+    .await
+    .unwrap()
+    .expect("a change");
+
+    let doc = yrby.y_doc_for(&note, "body").await.unwrap();
+    assert_eq!(
+        ProseMirror::tiptap().to_html(&doc).unwrap(),
+        "<p>For your eyes only</p>"
+    );
 }

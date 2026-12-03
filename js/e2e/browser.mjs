@@ -109,6 +109,30 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
   await typeInto(react, " Still here.");
   await waitFor("and still sends them", async () => (await editorText(plain)).includes("Still here."));
   await react.close();
+
+  // The server reads the document too: `posts::read` renders it with
+  // `ProseMirror::tiptap()`, with no editor and no JavaScript. Grace adds
+  // some formatting, and the page the server renders has the same HTML her
+  // editor gives.
+  await plain.evaluate(() => window.yrby.editor.chain().focus("end").insertContent(
+    "<h2>Plan</h2>" +
+    "<p><strong>Bold</strong>, <em>italic</em>, <s>struck</s>, <code>code</code> and " +
+    '<a href="https://example.com/a?b=1&amp;c=2">a link</a>.<br>A second line with &lt;angle&gt; brackets.</p>' +
+    "<ul><li><p>one</p><ul><li><p>nested</p></li></ul></li><li><p>two</p></li></ul>" +
+    "<ol><li><p>first</p></li></ol>" +
+    "<blockquote><p>Quoted.</p></blockquote>" +
+    '<pre><code class="language-rust">let x = 1 &lt; 2;</code></pre>' +
+    "<hr><p>The end.</p>").run());
+  await waitFor("Grace's formatting is saved", synced(plain));
+  const read = await plain.evaluate(async () => (await fetch("/posts/3/read")).text());
+  const between = (html, open, close) => html.slice(html.indexOf(open) + open.length, html.indexOf(close, html.indexOf(open)));
+  const rendered = between(read, '<article id="body">', "</article>");
+  const fromEditor = await plain.evaluate(() => window.yrby.editor.getHTML());
+  check("the server renders the same HTML the editor gives", rendered === fromEditor && rendered.includes("<h2>Plan</h2>"));
+  if (rendered !== fromEditor) console.log(`  server: ${rendered}\n  editor: ${fromEditor}`);
+  const text = between(read, '<pre id="text">', "</pre>");
+  check("and reads it as plain text, a line per block",
+    text.includes("Plan\nBold, italic, struck, code and a link.\nA second line with &lt;angle&gt; brackets.\none\nnested\ntwo\nfirst\nQuoted."));
   await plain.close();
 
   // Grace is taken off the team while her page is open. Every change goes

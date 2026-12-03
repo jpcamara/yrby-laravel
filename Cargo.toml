@@ -28,6 +28,10 @@ laravel-rust = { version = "0.1.4", default-features = false, features = ["datab
 # yrby's sync and storage rules. From git until yrby-core is published: it
 # lives on a branch of yrby (jpcamara/yrby#166).
 yrby-core = { git = "https://github.com/jpcamara/yrby", branch = "feat/yrby-core", features = ["engine"] }
+# Turning a document into HTML and plain text. From git until the Tiptap and
+# Lexxy presets are published: they are on a branch of yrby.
+prosemirror-yjs-html = { git = "https://github.com/jpcamara/yrby", branch = "feat/rust-editor-renderers" }
+lexical-yjs-html = { git = "https://github.com/jpcamara/yrby", branch = "feat/rust-editor-renderers" }
 async-trait = "0.1.92"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

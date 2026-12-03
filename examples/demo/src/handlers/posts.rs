@@ -2,8 +2,8 @@ use laravel::container::Inject;
 use laravel::prelude::*;
 use laravel::view::View;
 use serde_json::{Value, json};
-use yrby_laravel::Yrby;
 use yrby_laravel::yrs::{Transact, XmlElementPrelim, XmlFragment, XmlTextPrelim};
+use yrby_laravel::{ProseMirror, Yrby};
 
 use crate::models::{Document, Post, PostPolicy, User};
 
@@ -48,6 +48,30 @@ pub async fn show_react(user: Authenticated<User>, post: Post) -> laravel::Resul
             post_id => post.id,
             title => &post.title,
             name => &user.name,
+        },
+    ))
+}
+
+/// `GET /posts/{post}/read`: the post as a page to read, with no editor and
+/// no JavaScript. The server turns the stored document into the HTML the
+/// Tiptap editor would give for it, and into plain text for a preview.
+pub async fn read(
+    user: Authenticated<User>,
+    post: Post,
+    yrby: Inject<Yrby>,
+) -> laravel::Result<View> {
+    user.authorize(PostPolicy::edit, &post).await?;
+    let doc = yrby.y_doc_for(&post, "body").await?;
+    let tiptap = ProseMirror::tiptap();
+    Ok(view(
+        "post_read",
+        data! {
+            post_id => post.id,
+            title => &post.title,
+            name => &user.name,
+            // Nobody has written in it yet: there is nothing to show.
+            body => tiptap.to_html(&doc).unwrap_or_default(),
+            text => tiptap.to_text(&doc).unwrap_or_default(),
         },
     ))
 }

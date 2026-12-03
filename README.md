@@ -492,6 +492,11 @@ The same things, said the Laravel way:
 
 ### Try the demo
 
+There are two example apps. [`examples/minimal`](examples/minimal) is the
+smallest one that works: one page, one shared document, no sign-in, about
+60 lines of Rust and JavaScript. `examples/demo`, below, has sign-in, a
+document per post and a policy.
+
 ```sh
 cd js && npm install && npm run build && cd ..
 cd examples/demo

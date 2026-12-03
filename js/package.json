@@ -1,6 +1,6 @@
 {
   "name": "yrby-laravel",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "The browser side of yrby-laravel: collaborative Yjs documents for Laravel Rust over Reverb, with a React hook, a Vue composable and a page element",
   "license": "MIT",
   "repository": {

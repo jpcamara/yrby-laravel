@@ -3,13 +3,15 @@ name = "yrby-laravel"
 description = "Collaborative documents for Laravel Rust: Yjs sync over HTTP and Reverb, stored in your app's database"
 repository = "https://github.com/jpcamara/yrby-laravel"
 readme = "README.md"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["JP Camara <johnpcamara@gmail.com>"]
 license = "MIT"
 keywords = ["laravel", "yjs", "crdt", "collaboration", "reverb"]
 categories = ["web-programming"]
+# The browser package, the docs and CI stay in the repository.
+exclude = ["js/", "docs/", ".github/"]
 # Not publishable until yrby-core is on crates.io.
 publish = false
 

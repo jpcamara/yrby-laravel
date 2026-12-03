@@ -171,7 +171,7 @@ git clone https://github.com/jpcamara/yrby-laravel
 (cd yrby-laravel/js && npm install && npm run build && npm pack)
 
 # in your app
-npm install ../yrby-laravel/js/yrby-laravel-0.0.1.tgz yrby-client
+npm install ../yrby-laravel/js/yrby-laravel-0.1.0.tgz yrby-client
 ```
 
 Install the tarball, not the folder. A linked folder pulls a second copy of

@@ -186,6 +186,16 @@ impl DatabaseStore {
         Ok(())
     }
 
+    /// The document stored under `key`, if there is one.
+    pub async fn find(&self, key: &str) -> Result<Option<Document>, StoreError> {
+        db::table(DOCUMENTS)
+            .filter(col("key").eq(key))
+            .select(DOCUMENT_COLUMNS)
+            .first::<Document>()
+            .await
+            .map_err(error)
+    }
+
     /// The document that holds attribute `name` of a record, if there is one.
     pub async fn bound(
         &self,

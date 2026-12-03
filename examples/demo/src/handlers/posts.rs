@@ -1,16 +1,15 @@
-use laravel::container::Inject;
 use laravel::prelude::*;
 use laravel::view::View;
 use serde_json::{Value, json};
 use yrby_laravel::yrs::{Transact, XmlElementPrelim, XmlFragment, XmlTextPrelim};
-use yrby_laravel::{ProseMirror, Yrby};
+use yrby_laravel::{Collaborative, ProseMirror};
 
 use crate::models::{Document, Post, PostPolicy, User};
 
 /// `GET /`: the posts the signed-in user's team can edit, and which of them
 /// someone has written in.
 #[laravel::auth::page(home)]
-pub async fn index(user: Authenticated<User>, yrby: Inject<Yrby>) -> laravel::Result<View> {
+pub async fn index(user: Authenticated<User>) -> laravel::Result<View> {
     let posts = Post::query()
         .filter(Post::team_id.eq(user.team_id))
         .order_by(Post::id.asc())
@@ -19,7 +18,7 @@ pub async fn index(user: Authenticated<User>, yrby: Inject<Yrby>) -> laravel::Re
     let mut rows = Vec::new();
     for post in &posts {
         // The body lives in a yrby document bound to the post.
-        let written = yrby.state_for(post, "body").await?.is_some();
+        let written = post.document("body").state().await?.is_some();
         rows.push(json!({ "id": post.id, "title": post.title, "written": written }));
     }
     Ok(view("posts", data! { posts => rows, name => &user.name }))
@@ -55,13 +54,10 @@ pub async fn show_react(user: Authenticated<User>, post: Post) -> laravel::Resul
 /// `GET /posts/{post}/read`: the post as a page to read, with no editor and
 /// no JavaScript. The server turns the stored document into the HTML the
 /// Tiptap editor would give for it, and into plain text for a preview.
-pub async fn read(
-    user: Authenticated<User>,
-    post: Post,
-    yrby: Inject<Yrby>,
-) -> laravel::Result<View> {
+pub async fn read(user: Authenticated<User>, post: Post) -> laravel::Result<View> {
     user.authorize(PostPolicy::edit, &post).await?;
-    let doc = yrby.y_doc_for(&post, "body").await?;
+    // Loaded once, for both renderings below.
+    let doc = post.document("body").y_doc().await?;
     let tiptap = ProseMirror::tiptap();
     Ok(view(
         "post_read",
@@ -91,16 +87,13 @@ pub async fn documents(user: Authenticated<User>, post: Post) -> laravel::Result
 
 /// `POST /posts/{post}/review`: the server writes into the post's body, and
 /// every open editor shows it. A job or a console command would call
-/// `yrby.edit` the same way.
-pub async fn review(
-    user: Authenticated<User>,
-    post: Post,
-    yrby: Inject<Yrby>,
-) -> laravel::Result<Json<Value>> {
+/// `edit` the same way.
+pub async fn review(user: Authenticated<User>, post: Post) -> laravel::Result<Json<Value>> {
     user.authorize(PostPolicy::edit, &post).await?;
     let note = format!("Reviewed by {}.", user.name);
-    let update = yrby
-        .edit(&post, "body", |doc| {
+    let update = post
+        .document("body")
+        .edit(|doc| {
             // Tiptap keeps its content in the XML fragment "default", where
             // a paragraph is an element that holds text.
             let body = doc.get_or_insert_xml_fragment("default");

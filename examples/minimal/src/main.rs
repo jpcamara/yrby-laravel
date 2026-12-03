@@ -5,9 +5,8 @@
 use std::process::ExitCode;
 
 use laravel::Application;
-use laravel::container::Inject;
 use laravel::prelude::*;
-use yrby_laravel::{Yrby, YrbyServiceProvider};
+use yrby_laravel::YrbyServiceProvider;
 
 fn main() -> ExitCode {
     Application::configure()
@@ -21,8 +20,8 @@ fn main() -> ExitCode {
                 route.view("/", "pad");
                 // The document. The editor posts each change here. yrby
                 // saves it, then sends it to everyone else through Reverb.
-                route.post("/pad", |yrby: Inject<Yrby>, request: Request| async move {
-                    yrby.sync("pad", &request).await
+                route.post("/pad", |request: Request| async move {
+                    yrby_laravel::document("pad").sync(&request).await
                 });
             });
         })

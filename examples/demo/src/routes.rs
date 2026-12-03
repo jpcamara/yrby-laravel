@@ -22,6 +22,6 @@ pub fn web(route: &mut Router) {
     // The post as a page to read: the server renders the document itself.
     route.get("/posts/{post}/read", posts::read);
     route.get("/posts/{post}/documents", posts::documents);
-    // The server edits the same document, with `yrby.edit`.
+    // The server edits the same document, with `post.document("body").edit`.
     route.post("/posts/{post}/review", posts::review);
 }

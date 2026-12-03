@@ -19,7 +19,7 @@
 //!
 //! [`DocumentRoutes::document`] registers the `POST` route. On every request
 //! it requires a signed-in user, finds the record with route model binding,
-//! checks the policy, and hands the request to [`Yrby::sync_for`]. So someone
+//! checks the policy, and hands the request to the record's document. So someone
 //! who loses access is refused on their next change. There are no tokens to
 //! issue, sign or expire.
 //!
@@ -30,11 +30,10 @@
 //! pub async fn body(
 //!     user: Authenticated<User>,
 //!     post: Post,
-//!     yrby: Inject<Yrby>,
 //!     request: Request,
 //! ) -> laravel::Result<Json<Value>> {
 //!     user.authorize(PostPolicy::edit, &post).await?;
-//!     yrby.sync_for(&post, "body", &request).await
+//!     post.document("body").sync(&request).await
 //! }
 //! ```
 //!
@@ -55,18 +54,26 @@
 //! per attribute, as `has_collaborative_document :body, encrypted: true`
 //! does in yrby's Rails gem.
 //!
-//! [`Yrby::sync_for`] names a document after a record and binds it to that
-//! record in `y_documents`, in the columns Laravel's polymorphic
-//! relationships use (`record_type`, `record_id`, plus `name` for the
-//! attribute). Server code reaches the same document through the record:
-//! [`Yrby::edit`] changes it and tells the open editors,
-//! [`Yrby::y_doc_for`] and [`Yrby::state_for`] read it,
-//! [`ProseMirror`] and [`Lexical`] turn it into HTML or plain text, and
-//! [`Yrby::forget`] deletes it. An app can declare its own `#[morph_to]`
-//! model over the table to relate the two.
+//! A record hands out its documents, the way a searchable model hands out
+//! `Post::search`: [`post.document("body")`](Collaborative::document) is a
+//! [`CollaborativeDocument`]. It is named after the record and bound to it
+//! in `y_documents`, in the columns Laravel's polymorphic relationships use
+//! (`record_type`, `record_id`, plus `name` for the attribute). Server code
+//! works with it from anywhere, with nothing to inject:
+//! [`edit`](CollaborativeDocument::edit) changes it and tells the open
+//! editors, [`y_doc`](CollaborativeDocument::y_doc) and
+//! [`state`](CollaborativeDocument::state) read it,
+//! [`to_html`](CollaborativeDocument::to_html) renders it with
+//! [`ProseMirror`] or [`Lexical`], and
+//! [`forget`](CollaborativeDocument::forget) deletes it. An app can declare
+//! its own `#[morph_to]` model over the table to relate the two.
+//!
+//! [`document`] is a document that belongs to no record, under a key of
+//! your choosing.
 //!
 //! Register [`YrbyServiceProvider`] in `src/app.rs`.
 
+mod document;
 mod routes;
 mod store;
 
@@ -92,11 +99,13 @@ use yrby_core::yrs::updates::decoder::Decode;
 use yrby_core::yrs::updates::encoder::Encode;
 use yrby_core::yrs::{Doc, Transact, Update};
 
+pub use document::{CollaborativeDocument, document};
 pub use routes::DocumentRoutes;
 pub use store::{DatabaseStore, Document};
 /// The `yrs` this package reads and writes documents with. Use it for the
-/// document [`Yrby::edit`] and [`Yrby::y_doc_for`] hand you, so your app and
-/// this package agree on the version.
+/// document [`CollaborativeDocument::edit`] and
+/// [`CollaborativeDocument::y_doc`] hand you, so your app and this package
+/// agree on the version.
 pub use yrby_core::yrs;
 
 /// Turning a document into HTML or plain text on the server, with no Node
@@ -111,10 +120,9 @@ pub use yrby_core::yrs;
 /// ```ignore
 /// use yrby_laravel::ProseMirror;
 ///
-/// let doc = yrby.y_doc_for(&post, "body").await?;
 /// let tiptap = ProseMirror::tiptap();
-/// let html = tiptap.to_html(&doc).unwrap_or_default();
-/// let text = tiptap.to_text(&doc).unwrap_or_default();
+/// let html = post.document("body").to_html(&tiptap).await?.unwrap_or_default();
+/// let text = post.document("body").to_text(&tiptap).await?.unwrap_or_default();
 /// ```
 ///
 /// `to_html` gives `None` for a document nobody has written in yet, and for
@@ -125,6 +133,33 @@ pub mod render {
     pub use prosemirror_yjs_html::{
         Content, MarkRule, Node, NodeRule, ProseMirror, Rules, escape_attr, escape_text,
     };
+    use yrby_core::yrs::Doc;
+
+    /// A renderer [`CollaborativeDocument::to_html`](crate::CollaborativeDocument::to_html)
+    /// can use: [`ProseMirror`] or [`Lexical`]. Each reads its editor's
+    /// default root.
+    pub trait Render {
+        fn html(&self, doc: &Doc) -> Option<String>;
+        fn text(&self, doc: &Doc) -> Option<String>;
+    }
+
+    impl Render for ProseMirror {
+        fn html(&self, doc: &Doc) -> Option<String> {
+            self.to_html(doc)
+        }
+        fn text(&self, doc: &Doc) -> Option<String> {
+            self.to_text(doc)
+        }
+    }
+
+    impl Render for Lexical {
+        fn html(&self, doc: &Doc) -> Option<String> {
+            self.to_html(doc)
+        }
+        fn text(&self, doc: &Doc) -> Option<String> {
+            self.to_text(doc)
+        }
+    }
 }
 pub use render::{Lexical, ProseMirror};
 
@@ -143,7 +178,7 @@ pub struct YrbyConfig {
 }
 
 /// Adds yrby's migration and the [`Yrby`] service. It adds no routes: a
-/// document's route is your app's (see [`Yrby::sync_for`]).
+/// document's route is your app's (see [`DocumentRoutes::document`]).
 pub struct YrbyServiceProvider;
 
 impl ServiceProvider for YrbyServiceProvider {
@@ -184,6 +219,26 @@ pub trait Collaborative: Model<Key = i64> {
             .iter()
             .any(|document| document.name == name && document.encrypted)
     }
+
+    /// The document that holds attribute `name` of this record, as
+    /// `post.collaborative_document(:body)` is in yrby's Rails gem. Getting
+    /// it reads nothing: see [`CollaborativeDocument`] for what it does.
+    ///
+    /// ```ignore
+    /// post.document("body").sync(&request).await        // in its route
+    /// post.document("body").edit(|doc| { /* ... */ }).await?;
+    /// post.document("body").to_html(&ProseMirror::tiptap()).await?;
+    /// ```
+    ///
+    /// If the model lists its documents in [`DOCUMENTS`](Self::DOCUMENTS),
+    /// only those names work, and any other is an error when the document
+    /// is used. A model with an empty `impl` takes any name.
+    fn document(&self, name: &str) -> CollaborativeDocument
+    where
+        Self: Sized,
+    {
+        CollaborativeDocument::of(self, name)
+    }
 }
 
 /// How one attribute's document is stored.
@@ -208,8 +263,10 @@ impl DocumentOptions {
     }
 }
 
-/// Syncs documents for routes that have already decided who may edit them,
-/// and finds a record's documents again.
+/// The service behind [`CollaborativeDocument`]: the store and the sync
+/// rules. Apps reach documents through [`Collaborative::document`] and
+/// [`document`], which use the one [`YrbyServiceProvider`] registered. Its
+/// own methods take the record and the name, and do the same things.
 #[derive(Clone, Default)]
 pub struct Yrby {
     store: Arc<DatabaseStore>,
@@ -256,23 +313,48 @@ impl Yrby {
         name: &str,
         request: &Request,
     ) -> laravel::Result<Json<Value>> {
-        let key = Self::key_for(record, name);
-        let body: SyncRequest = parse_body(request)?;
-        if matches!(body, SyncRequest::Open) {
-            self.store
-                .bind(&key, M::META.morph, *M::META.key.get(record), name)
-                .await
-                .map_err(plain)?;
-        }
-        self.handle(&key, body, socket_of(request), M::encrypts(name))
-            .await
+        self.sync_at(&record.document(name), request).await
     }
 
     /// [`sync_for`](Self::sync_for) for a document that belongs to no
     /// record, under any `key`. The same warning applies: authorize first.
     pub async fn sync(&self, key: &str, request: &Request) -> laravel::Result<Json<Value>> {
-        self.handle(key, parse_body(request)?, socket_of(request), false)
+        self.sync_at(&document(key), request).await
+    }
+
+    pub(crate) async fn sync_at(
+        &self,
+        document: &CollaborativeDocument,
+        request: &Request,
+    ) -> laravel::Result<Json<Value>> {
+        document.declared()?;
+        let body: SyncRequest = parse_body(request)?;
+        if matches!(body, SyncRequest::Open) {
+            self.bind(document, &self.store).await?;
+        }
+        self.handle(&document.key, body, socket_of(request), document.encrypt)
             .await
+    }
+
+    /// Record which attribute of which record a document holds, if it
+    /// belongs to one.
+    async fn bind(
+        &self,
+        document: &CollaborativeDocument,
+        store: &DatabaseStore,
+    ) -> laravel::Result<()> {
+        let Some(binding) = &document.binding else {
+            return Ok(());
+        };
+        store
+            .bind(
+                &document.key,
+                &binding.record_type,
+                binding.record_id,
+                &binding.name,
+            )
+            .await
+            .map_err(plain)
     }
 
     async fn handle(
@@ -384,7 +466,16 @@ impl Yrby {
         name: &str,
         change: impl FnOnce(&Doc),
     ) -> laravel::Result<Option<Vec<u8>>> {
-        let doc = self.y_doc_for(record, name).await?;
+        self.edit_at(&record.document(name), change).await
+    }
+
+    pub(crate) async fn edit_at(
+        &self,
+        document: &CollaborativeDocument,
+        change: impl FnOnce(&Doc),
+    ) -> laravel::Result<Option<Vec<u8>>> {
+        document.declared()?;
+        let doc = self.y_doc_at(&document.key).await?;
         let changes = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
         let seen = changes.clone();
         doc.observe_update_v1("yrby-laravel", move |_, event| {
@@ -400,11 +491,11 @@ impl Yrby {
             _ => yrs::merge_updates_v1(&changes).map_err(plain)?,
         };
 
-        self.append(record, name, &update).await?;
+        self.append_at(document, &update).await?;
         let frame = Message::Sync(SyncMessage::Update(update.clone())).encode_v1();
         let message = json!({ "update": STANDARD.encode(frame) }).to_string();
         ReverbRelay { socket: None }
-            .relay(&Self::key_for(record, name), message)
+            .relay(&document.key, message)
             .await
             .map_err(plain)?;
         Ok(Some(update))
@@ -419,13 +510,18 @@ impl Yrby {
         name: &str,
         update: &[u8],
     ) -> laravel::Result<()> {
-        let key = Self::key_for(record, name);
-        let store = self.writing(M::encrypts(name));
-        store
-            .bind(&key, M::META.morph, *M::META.key.get(record), name)
-            .await
-            .map_err(plain)?;
-        store.append(&key, update).await.map_err(plain)
+        self.append_at(&record.document(name), update).await
+    }
+
+    pub(crate) async fn append_at(
+        &self,
+        document: &CollaborativeDocument,
+        update: &[u8],
+    ) -> laravel::Result<()> {
+        document.declared()?;
+        let store = self.writing(document.encrypt);
+        self.bind(document, &store).await?;
+        store.append(&document.key, update).await.map_err(plain)
     }
 
     /// Attribute `name` of `record` as a `yrs::Doc`, built from storage on
@@ -437,12 +533,38 @@ impl Yrby {
         record: &M,
         name: &str,
     ) -> laravel::Result<Doc> {
+        self.y_doc_at(&Self::key_for(record, name)).await
+    }
+
+    pub(crate) async fn y_doc_at(&self, key: &str) -> laravel::Result<Doc> {
         let doc = Doc::new();
-        if let Some(state) = self.state_for(record, name).await? {
+        if let Some(state) = self.state_at(key).await? {
             let update = Update::decode_v1(&state).map_err(plain)?;
             doc.transact_mut().apply_update(update).map_err(plain)?;
         }
         Ok(doc)
+    }
+
+    pub(crate) async fn state_at(&self, key: &str) -> laravel::Result<Option<Vec<u8>>> {
+        self.store.load(key).await.map_err(plain)
+    }
+
+    pub(crate) async fn forget_at(&self, key: &str) -> laravel::Result<()> {
+        self.store.delete(key).await.map_err(plain)
+    }
+
+    pub(crate) async fn row_at(
+        &self,
+        document: &CollaborativeDocument,
+    ) -> laravel::Result<Option<Document>> {
+        match &document.binding {
+            Some(binding) => self
+                .store
+                .bound(&binding.record_type, binding.record_id, &binding.name)
+                .await
+                .map_err(plain),
+            None => self.store.find(&document.key).await.map_err(plain),
+        }
     }
 
     /// The document that holds attribute `name` of `record`, if anyone has
@@ -465,19 +587,13 @@ impl Yrby {
         record: &M,
         name: &str,
     ) -> laravel::Result<Option<Vec<u8>>> {
-        self.store
-            .load(&Self::key_for(record, name))
-            .await
-            .map_err(plain)
+        self.state_at(&Self::key_for(record, name)).await
     }
 
     /// Delete the document that holds attribute `name` of `record`, with
     /// every change stored for it. Call it when the record is deleted.
     pub async fn forget<M: Model<Key = i64>>(&self, record: &M, name: &str) -> laravel::Result<()> {
-        self.store
-            .delete(&Self::key_for(record, name))
-            .await
-            .map_err(plain)
+        self.forget_at(&Self::key_for(record, name)).await
     }
 
     /// The private channel a document's changes go out on, without Pusher's

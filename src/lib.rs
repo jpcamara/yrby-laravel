@@ -60,7 +60,8 @@
 //! relationships use (`record_type`, `record_id`, plus `name` for the
 //! attribute). Server code reaches the same document through the record:
 //! [`Yrby::edit`] changes it and tells the open editors,
-//! [`Yrby::y_doc_for`] and [`Yrby::state_for`] read it, and
+//! [`Yrby::y_doc_for`] and [`Yrby::state_for`] read it,
+//! [`ProseMirror`] and [`Lexical`] turn it into HTML or plain text, and
 //! [`Yrby::forget`] deletes it. An app can declare its own `#[morph_to]`
 //! model over the table to relate the two.
 //!
@@ -97,6 +98,35 @@ pub use store::{DatabaseStore, Document};
 /// document [`Yrby::edit`] and [`Yrby::y_doc_for`] hand you, so your app and
 /// this package agree on the version.
 pub use yrby_core::yrs;
+
+/// Turning a document into HTML or plain text on the server, with no Node
+/// and no headless browser.
+///
+/// [`ProseMirror::tiptap`] renders what a Tiptap editor wrote, with the same
+/// HTML the editor's own `getHTML()` gives. [`Lexical::new`] renders core
+/// Lexical, and an editor's own nodes come in as rules. Both also read a
+/// document as plain text, one line per block, for a search index or a
+/// preview.
+///
+/// ```ignore
+/// use yrby_laravel::ProseMirror;
+///
+/// let doc = yrby.y_doc_for(&post, "body").await?;
+/// let tiptap = ProseMirror::tiptap();
+/// let html = tiptap.to_html(&doc).unwrap_or_default();
+/// let text = tiptap.to_text(&doc).unwrap_or_default();
+/// ```
+///
+/// `to_html` gives `None` for a document nobody has written in yet, and for
+/// one the other kind of editor wrote. An app's own node types render
+/// through rules: see [`ProseMirror::node`] and [`Lexical::node`].
+pub mod render {
+    pub use lexical_yjs_html::Lexical;
+    pub use prosemirror_yjs_html::{
+        Content, MarkRule, Node, NodeRule, ProseMirror, Rules, escape_attr, escape_text,
+    };
+}
+pub use render::{Lexical, ProseMirror};
 
 /// The broadcast event a relayed change arrives as.
 pub const UPDATE_EVENT: &str = "update";

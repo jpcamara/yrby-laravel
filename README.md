@@ -413,6 +413,7 @@ yrby.edit(&post, "body", |doc| {
 |---|---|
 | `yrby.edit(&post, "body", \|doc\| ...)` | Changes the document, stores the change and sends it to every open editor. Gives back the change, or `None` if the closure wrote nothing. |
 | `yrby.y_doc_for(&post, "body")` | The document as a `yrs::Doc`, built from the database on each call. Empty if nothing has been written. |
+| `ProseMirror::tiptap().to_html(&doc)` | That document as HTML. See the next section. |
 | `yrby.state_for(&post, "body")` | The same contents as one Yjs update, or `None`. |
 | `yrby.append(&post, "body", &update)` | Stores a Yjs update you already have, such as an import. Nobody is told; editors get it when they next sync. |
 | `yrby.document_for(&post, "body")` | The document's row: its key and the record it belongs to. |
@@ -423,6 +424,61 @@ yrby.edit(&post, "body", |doc| {
 - **What goes in the document depends on your editor.** Tiptap and
   ProseMirror keep an XML fragment, a plain textarea binding a `Y.Text`.
 - **None of these check who is asking.** They are for code that already may.
+
+### Showing a document without an editor
+
+The server can turn a document into HTML itself, with no Node and no
+headless browser. Use it for a page people read, an email, or a feed.
+
+```rust
+use yrby_laravel::ProseMirror;
+
+let doc = yrby.y_doc_for(&post, "body").await?;
+let tiptap = ProseMirror::tiptap();
+let html = tiptap.to_html(&doc).unwrap_or_default();
+let text = tiptap.to_text(&doc).unwrap_or_default();
+```
+
+| Your editor | Renderer | What `to_html` gives |
+|---|---|---|
+| Tiptap | `ProseMirror::tiptap()` | The same HTML as the editor's own `getHTML()` |
+| Another ProseMirror editor | `ProseMirror::new()` | Core ProseMirror nodes and marks |
+| A Lexical editor | `Lexical::new()` | Core Lexical nodes. Your editor's own nodes need rules |
+
+- **`to_text` is the document as plain text**, one line per block, for a
+  search index or a preview.
+- **Both give `None`** for a document nobody has written in yet, and for one
+  the other kind of editor wrote.
+- **They read the editor's default root**: `"default"` for Tiptap, `"root"`
+  for Lexical. `to_html_in(&doc, "content")` reads another.
+- **The output is markup.** The renderer escapes the document's text and
+  attribute values, so a view prints it as it is (`{{ body | safe }}`).
+- **Build a renderer once and reuse it.** It is cheap to clone and safe to
+  share between requests.
+
+Your own node types need a rule, or they render as their text with no markup
+of their own. `tiptap.unknown_types(&doc)` lists the ones a document uses
+that nothing covers.
+
+```rust
+use yrby_laravel::render::{Content, escape_attr};
+
+let tiptap = ProseMirror::tiptap().node("callout", Content::Blocks, |node| {
+    // Collaborators write these attribute values, so escape them.
+    let kind = node.text("kind").unwrap_or_default();
+    format!(
+        r#"<aside class="callout callout--{}">{}</aside>"#,
+        escape_attr(&kind),
+        node.content
+    )
+});
+```
+
+The demo's `/posts/{post}/read` page is rendered this way. The renderers are
+the Rust crates behind `Y::Tiptap` and `Y::Lexical` in yrby's Ruby gem,
+[`prosemirror-yjs-html`](https://crates.io/crates/prosemirror-yjs-html) and
+[`lexical-yjs-html`](https://crates.io/crates/lexical-yjs-html), whose
+READMEs cover rules in full.
 
 ### Settings
 
@@ -486,6 +542,9 @@ The same things, said the Laravel way:
 | A signed grant in the page, checked by the channel's `authorized?` | No grant. `route.document(...)` checks the session and the policy on every change |
 | `post.collaborative_document(:body).edit { \|doc\| ... }` | `yrby.edit(&post, "body", \|doc\| ...)` |
 | `.y_doc`, `.load_state`, `.append(update)` | `yrby.y_doc_for`, `yrby.state_for`, `yrby.append` |
+| `Y::Tiptap.new(doc).to_html`, `Y::Lexical.new(doc).to_html` | `ProseMirror::tiptap().to_html(&doc)`, `Lexical::new().to_html(&doc)` |
+| `Y::Lexxy.new(doc).to_html` | Not here yet: `Lexical::new()` renders core Lexical, without Lexxy's own nodes |
+| `Y::Decoder.text(state)` | `.to_text(&doc)` on either renderer |
 | `.key` | `Yrby::key_for(&post, "body")` |
 | `has_collaborative_document :body, channel: "..."` | Not here: write the route yourself (step 5) |
 | Any record key, through GlobalID | Integer keys only |
@@ -513,6 +572,10 @@ post, with `yrby.edit`. It appears in every open editor.
 `/posts/1/react` is the same editor as a React component using
 `useDocument`, the way a page is written in an app made with `laravel new`.
 
+The "Read" link, `/posts/1/read`, is the post as a page to read: the server
+renders the document to HTML and plain text, with no editor and no
+JavaScript.
+
 To see the check on every change, move Grace to the other team while her
 page is open (`UPDATE users SET team_id = 2 WHERE email = 'grace@example.com'`).
 Her next keystroke is refused and her page says so.
@@ -526,6 +589,8 @@ Her next keystroke is refused and her page says so.
   - a change the server makes with `yrby.edit` appears in both editors;
   - a React page using `useDocument` syncs with a plain one, and keeps
     syncing after its component is remounted;
+  - the page the server renders for a post has the same HTML the Tiptap
+    editor gives for it, and its plain text;
   - a reload brings the document back from the database;
   - someone taken off the team mid-session has their next keystroke refused,
     their page says so, and nobody else receives it;
@@ -541,8 +606,8 @@ Her next keystroke is refused and her page says so.
   databases: what `route.document` answers a guest, someone the policy
   refuses and someone it allows, for opening, changing and joining the
   channel; that the channel signature is the one Reverb expects; server
-  edits; one model
-  encrypted beside one that isn't; compaction; and the storage rules.
+  edits; reading a document as HTML and as text; one model encrypted beside
+  one that isn't; compaction; and the storage rules.
 - **Both end-to-end tests** run in CI on SQLite and Postgres, using the built binary's
   `migrate`, `db:seed` and `reverb:start` commands (not the `laravel` CLI).
   The Node test also runs on MySQL and MariaDB.

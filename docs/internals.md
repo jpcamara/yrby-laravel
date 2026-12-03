@@ -9,7 +9,8 @@ Laravel Rust's routes, database and broadcasting. The code below is from
 `src/lib.rs`, `src/routes.rs` and `src/store.rs`, trimmed where marked.
 Sections 1 to 7 follow one keystroke from the request to the acknowledgment.
 Section 8 covers how a document is tied to a record, section 9 what a model
-declares, and section 10 how server code edits a document.
+declares, section 10 how server code edits a document, and section 11 how
+it reads one as HTML.
 
 ## 1. The provider adds a service and a migration, and no routes
 
@@ -579,3 +580,36 @@ socket is excluded, because no browser made the change.
 Two server edits at once are safe for the same reason two browsers are:
 each loads its own `Doc` with its own client id, and Yjs merges the results.
 
+
+## 11. Reading a document as HTML is a walk over the stored structure
+
+Nothing in the read path is Laravel's. `y_doc_for` builds a `yrs::Doc` from
+the stored rows, and a renderer walks it:
+
+```rust
+let doc = yrby.y_doc_for(&post, "body").await?;
+let html = ProseMirror::tiptap().to_html(&doc);
+```
+
+The renderers are two crates from yrby, re-exported: `prosemirror-yjs-html`
+and `lexical-yjs-html`. They are the same code the Ruby gem's `Y::Tiptap`
+runs, so a Tiptap document's HTML is the same in both.
+
+- **An editor stores structure, not HTML.** Tiptap keeps each block as a
+  `Y.XmlElement` named for its node type, with formatting as attributes on
+  the text. The renderer maps that to the tags the editor itself would
+  write, and the tests hold it to HTML captured from a real editor.
+- **A preset is a set of rules.** `ProseMirror::new()` knows core
+  ProseMirror. `ProseMirror::tiptap()` adds rules for Tiptap's own nodes
+  (task lists, mentions, details). An app's `.node(...)` adds more the same
+  way, and its rules are checked first.
+- **A rule's function runs after the read.** The walk collects each such
+  node with its attributes and its already-rendered children, the
+  transaction closes, and only then do the functions run. A function can
+  query the database or read the same document without holding it.
+- **The wrong renderer gives `None`.** Lexical stamps a `__type` on every
+  node and ProseMirror doesn't, so each renderer can tell the other's
+  document and refuses it.
+- **Each call reads from the database.** Nothing is cached. An app that
+  shows the same document often can store the HTML when the document
+  changes.

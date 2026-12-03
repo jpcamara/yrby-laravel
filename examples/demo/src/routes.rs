@@ -19,6 +19,8 @@ pub fn web(route: &mut Router) {
     // needs. Every change comes through here, and so does every request to
     // listen, so each is checked against the session and the policy.
     route.document("/posts/{post}/body", "body", PostPolicy::edit);
+    // The post as a page to read: the server renders the document itself.
+    route.get("/posts/{post}/read", posts::read);
     route.get("/posts/{post}/documents", posts::documents);
     // The server edits the same document, with `yrby.edit`.
     route.post("/posts/{post}/review", posts::review);

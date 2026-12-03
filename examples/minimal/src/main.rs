@@ -56,6 +56,7 @@ async fn show() -> laravel::Result<View> {
     .await?;
     Ok(view(
         "post",
-        data! { post_id => post.id, title => &post.title },
+        // `body` is the URL of the route above, for the page's tag.
+        data! { title => &post.title, body => format!("/posts/{}/body", post.id) },
     ))
 }

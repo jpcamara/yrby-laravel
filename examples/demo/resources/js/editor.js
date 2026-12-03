@@ -1,5 +1,6 @@
-// The editor page. The page's <yrby-document> element opens the post's
-// document, and this hands it to an editor. There is no Echo to set up: the
+// The editor page. The view's `yrby_document(body)` puts a <yrby-document>
+// in the page, which opens the post's document, and this hands it to an
+// editor. There is no Echo to set up: the
 // document's route says where the app's Reverb server is.
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
@@ -61,8 +62,8 @@ document.addEventListener("yrby:refused", ({ target, detail }) => {
 // The button asks the server to write into the document itself (see
 // `posts::review`). Nothing here applies the change: it arrives the way
 // everyone else's changes do.
-document.querySelector("#review").addEventListener("click", async () => {
-  const { postId } = document.querySelector("yrby-document").dataset;
+document.querySelector("#review").addEventListener("click", async (event) => {
+  const { postId } = event.currentTarget.dataset;
   const token = document.cookie.split("; ").find((pair) => pair.startsWith("XSRF-TOKEN="));
   await fetch(`/posts/${postId}/review`, {
     method: "POST",

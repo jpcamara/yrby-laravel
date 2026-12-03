@@ -36,9 +36,9 @@ pub async fn show(user: Authenticated<User>, post: Post) -> laravel::Result<View
             post_id => post.id,
             title => &post.title,
             name => &user.name,
-            // Where the page's <yrby-document> finds the post's body.
-            body => post.document("body").path(),
-            user => json!({ "name": user.name, "color": color }).to_string(),
+            // The post's body, for the page's `yrby_document(body)`.
+            body => post.document("body"),
+            user => json!({ "name": user.name, "color": color }),
         },
     ))
 }
@@ -52,7 +52,8 @@ pub async fn show_react(user: Authenticated<User>, post: Post) -> laravel::Resul
         data! {
             title => &post.title,
             name => &user.name,
-            body => post.document("body").path(),
+            // To the page this is the document's URL, for `useDocument`.
+            body => post.document("body"),
         },
     ))
 }

@@ -718,6 +718,31 @@ self.post(&uri, move |user: Authenticated<U>, Bound(record): Bound<M>,
 - **The morph name has to fit in a URL.** `route.documents` panics at
   startup for one that doesn't, such as a class path with `::`.
 
+Nobody types that URL. A record's document serializes as its path, so a
+handler passes the document itself to the page:
+
+```rust
+// src/document.rs
+impl Serialize for CollaborativeDocument {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // ... refuses a name the model doesn't list, and a keyed document ...
+        serializer.serialize_str(&self.path())
+    }
+}
+```
+
+- **`data!` and `props!` both serialize what they are given,** so the same
+  `post.document("body")` reaches a MiniJinja view and an Inertia page as
+  the string `/yrby/post/42/body`.
+- **`yrby_document(body)` is a template function** the provider registers
+  (`src/tag.rs`), as Laravel's own `csrf_field()` is. It writes the tag,
+  escapes every attribute, and puts a map such as `user` in as JSON. It is
+  behind the crate's `minijinja` feature, on by default, because a package
+  that enables MiniJinja forces it on apps that turned it off.
+- **A keyed document fails to serialize,** with a message saying to pass
+  its route's URL. It has no route this package knows, and a wrong URL
+  would only show up as a 404 in the browser.
+
 The browser's counterpart is `<yrby-document src>` (`js/src/element.ts`),
 which is `openDocument` held open for as long as the element is in the
 page:

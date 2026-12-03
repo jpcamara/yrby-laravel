@@ -16,11 +16,15 @@ impl Collaborative for Post {}        // the model
 route.documents(PostPolicy::edit);    // who may edit a post's documents
 ```
 
-```html
-<yrby-document src="/yrby/post/42/body"></yrby-document>
+```rust
+view("post", data! { body => post.document("body") })   // the page's handler
 ```
 
-In a React page the tag is `useDocument("/yrby/post/42/body")`.
+```html
+{{ yrby_document(body) }}
+```
+
+In a React page the tag is `useDocument(body)`. Nobody writes a URL.
 
 Experimental. Laravel Rust is in beta, and this depends on `yrby-core` from a
 branch of yrby ([jpcamara/yrby#166](https://github.com/jpcamara/yrby/pull/166))
@@ -146,7 +150,8 @@ so the line names neither.
   `/yrby/post/42/summary` in a page and the post has a summary.
 - **A new model needs these two lines** and nothing else: its
   `impl Collaborative` and its `route.documents`.
-- **`post.document("body").path()` is that URL,** for handing to the page.
+- **You don't write that URL.** Pass `post.document("body")` to the page
+  and it arrives as the URL (step 7).
 
 - **Every request is checked.** Opening the document and each change after
   it all come through the route, so they all meet the session, Laravel's
@@ -256,20 +261,39 @@ package connects to it.
 
 #### A tag in the page
 
-Put a `<yrby-document>` where the editor goes, with the document's URL:
+Pass the document to the view, and `yrby_document` writes its tag where the
+editor goes:
 
 ```rust
 // the page's handler
 Ok(view("post", data! {
-    body => post.document("body").path(),   // "/yrby/post/42/body"
-    user => json!({ "name": user.name, "color": "#2563eb" }).to_string(),
+    body => post.document("body"),
+    user => json!({ "name": user.name, "color": "#2563eb" }),
 }))
 ```
 
 ```html
 <!-- resources/views/post.html -->
-<yrby-document src="{{ body }}" user="{{ user }}"></yrby-document>
+{{ yrby_document(body, user=user) }}
 ```
+
+That renders `<yrby-document src="/yrby/post/42/body" user="...">`. The
+document knows its own URL, so you never write one.
+
+- **`user`** is who this person is, for everyone else's carets. Leave it
+  out and people are anonymous.
+- **Anything else you pass becomes an attribute:**
+  `yrby_document(body, id="editor", class="prose")`.
+- **For a route you wrote yourself, pass its URL as a string:**
+  `data! { body => "/pad" }` works with the same `yrby_document(body)`.
+  That covers a document with a key of its own
+  (`yrby_laravel::document("pad")`), which has no URL to give and says so
+  if you pass it, and a record's document on a `route.document` or a
+  handler of your own, which isn't at the URL it would give.
+- **The helper comes with the provider.** It needs MiniJinja, which a
+  Laravel Rust app has unless you turned it off. In that case use
+  `yrby-laravel` with `default-features = false`, and write the tag
+  yourself: `<yrby-document src="{{ body }}">`.
 
 Then import the element once, and bind your editor in one listener. It
 serves every `<yrby-document>` in the app, whatever the model:
@@ -316,7 +340,15 @@ document.addEventListener("yrby:synced", ({ target, detail }) => {
 
 #### In a new Laravel Rust app (React)
 
-`laravel new` gives you Inertia and React. `useDocument` takes the URL of the document's route. It opens the document
+`laravel new` gives you Inertia and React. Pass the document as a prop, and
+it arrives as its URL, which is what `useDocument` takes:
+
+```rust
+// the page's handler
+inertia::render("Post", props! { body => post.document("body"), user_name => &user.name })
+```
+
+`useDocument` opens the document
 when a component mounts and closes it when the component leaves, sends each
 change to the route, and tells everyone else who this person is. It gives
 back a Yjs document, so any editor with a Yjs binding works. This page binds
@@ -333,9 +365,9 @@ import { useDocument } from 'yrby-laravel/react';
 
 type User = { name: string; color: string };
 
-export default function Post({ post, userName }: { post: { id: number }; userName: string }) {
+export default function Post({ body, userName }: { body: string; userName: string }) {
     const user = { name: userName, color: '#2563eb' };
-    const { document, refused } = useDocument(`/yrby/post/${post.id}/body`, { user });
+    const { document, refused } = useDocument(body, { user });
 
     // `document` is null until it has caught up with the server.
     return document && <Editor document={document} user={user} editable={!refused} />;
@@ -524,7 +556,7 @@ it.
 | `.row()` | The document's row: its key and the record it belongs to. |
 | `.forget()` | Deletes the document and every change stored for it. |
 | `.key()`, `.channel()` | What it is stored under (`post/42/body`) and the channel its changes go out on. |
-| `.path()` | Where `route.documents` serves it (`/yrby/post/42/body`), for the page. |
+| `.path()` | Where `route.documents` serves it (`/yrby/post/42/body`). Passing the document to a view or as a prop gives the page the same string. |
 
 - **Getting the handle reads nothing.** Each call above goes to the
   database when you make it.
@@ -669,8 +701,8 @@ The same things, said the Laravel way:
 | yrby-rails | yrby-laravel |
 |---|---|
 | `rails generate yrby:install` | `providers.add(YrbyServiceProvider)`, once |
-| `<%= collaborative_document_tag @post, :body %>` | `<yrby-document src="{{ body }}">`, with `post.document("body").path()` as `body` |
-| `import "yrby-client/element"` and a `yrby:synced` listener | `import "yrby-laravel/element"` and the same listener. In React, `useDocument(url)` |
+| `<%= collaborative_document_tag @post, :body %>` | `{{ yrby_document(body) }}`, with `post.document("body")` passed to the view as `body` |
+| `import "yrby-client/element"` and a `yrby:synced` listener | `import "yrby-laravel/element"` and the same listener. In React, `useDocument(body)` |
 | Nothing per model: the tag's grant names the record | `route.documents(PostPolicy::edit)`, once per model |
 | `include Y::Collaborative` | `impl Collaborative for Post {}` |
 | `has_collaborative_document :body, encrypted: true` | `DocumentOptions::new("body").encrypted()` in the model's `DOCUMENTS` |
@@ -750,7 +782,8 @@ Her next keystroke is refused and her page says so.
 - **The Rust tests** (`cargo test`) cover the package on its own, on all four
   databases: what `route.documents` and `route.document` answer a guest,
   someone the policy refuses and someone it allows, for opening, changing
-  and joining the channel; which names a model's route serves; that the channel signature is the one Reverb expects; server
+  and joining the channel; which names a model's route serves; the tag
+  `yrby_document` writes for a document; that the channel signature is the one Reverb expects; server
   edits; reading a document as HTML and as text; one model encrypted beside
   one that isn't, and a keyed document encrypted; compaction; and the
   storage rules.

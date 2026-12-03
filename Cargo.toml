@@ -19,6 +19,10 @@ publish = false
 # Laravel's `database` feature needs at least one driver to compile. The app
 # picks its driver; these pass one through for building this crate alone.
 [features]
+default = ["minijinja"]
+# The `yrby_document` template helper. On unless the app turned MiniJinja
+# off in `laravel-rust`.
+minijinja = ["laravel-rust/minijinja"]
 postgres = ["laravel-rust/database-postgres"]
 mysql = ["laravel-rust/database-mysql"]
 sqlite = ["laravel-rust/database-sqlite"]

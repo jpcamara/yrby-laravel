@@ -16,7 +16,7 @@
 <body>
 <h1>{{ title }}</h1>
 <p>Open this page in two windows and type in either.</p>
-<yrby-document id="editor" src="/posts/{{ post_id }}/body"></yrby-document>
+{{ yrby_document(body, id="editor") }}
 <script type="module" src="/build/post.js"></script>
 </body>
 </html>

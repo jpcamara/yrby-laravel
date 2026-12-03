@@ -938,6 +938,57 @@ async fn a_page() -> (User, User, Page) {
     (ada, mallory, page)
 }
 
+fn create_with_views() -> Application {
+    configure()
+        .with_views(|views, _| {
+            views.namespace("t", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/views"));
+        })
+        .create()
+}
+
+// As `collaborative_document_tag @post, :body` does in Rails: the page gets
+// the document, and nobody writes its URL.
+#[laravel::test(app = create_with_views)]
+async fn a_page_is_handed_the_document_and_writes_no_url(_app: Application) {
+    let post = laravel::model::create!(Post { title: "Notes" })
+        .await
+        .unwrap();
+    let body = post.document("body");
+    let src = format!("/yrby/post/{}/body", post.id);
+
+    // To a view, and to an Inertia page's props, the document is its URL.
+    assert_eq!(serde_json::to_value(&body).unwrap(), json!(src));
+
+    let user = json!({ "name": "Ada \"<b>\"", "color": "#2563eb" });
+    let html = laravel::view::view("t::tag", data! { body => &body, user => user })
+        .render()
+        .unwrap()
+        .into_string();
+    let lines: Vec<&str> = html.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!(
+            "<yrby-document src=\"{src}\" user=\"{{&quot;name&quot;:&quot;Ada \\&quot;&lt;b&gt;\\&quot;&quot;,\
+             &quot;color&quot;:&quot;#2563eb&quot;}}\" id=\"editor\"></yrby-document>"
+        )
+    );
+    assert_eq!(
+        lines[1],
+        format!("<yrby-document src=\"{src}\"></yrby-document>")
+    );
+    assert_eq!(lines[2], format!("<a href=\"{src}\">the document</a>"));
+
+    // A document with a key of its own has no URL to give, and a name the
+    // model doesn't list is caught here too.
+    let pad = laravel::view::view("t::tag", data! { body => yrby_laravel::document("pad") });
+    let error = format!("{:?}", pad.render().unwrap_err());
+    assert!(error.contains("has a key of its own"), "{error}");
+    let note = laravel::model::create!(Note { title: "Private" })
+        .await
+        .unwrap();
+    assert!(serde_json::to_value(note.document("bdoy")).is_err());
+}
+
 // `route.documents(ability)` is one line for every document of a model.
 #[laravel::test(app = create)]
 async fn one_route_serves_every_document_of_a_model(app: Application) {

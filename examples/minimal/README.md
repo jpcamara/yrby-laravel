@@ -25,7 +25,7 @@ Open http://localhost:8000 in two windows and type in either.
 
 | File | Lines | What it is |
 |---|---|---|
-| [`src/main.rs`](src/main.rs) | 61 | The app: the model, the provider, the page's route, the document's route |
+| [`src/main.rs`](src/main.rs) | 62 | The app: the model, the provider, the page's route, the document's route |
 | [`resources/js/post.js`](resources/js/post.js) | 32 | Hands the document to Tiptap |
 | [`resources/views/post.html`](resources/views/post.html) | 22 | The page, with the document's tag |
 | [`database/migrations`](database/migrations) | 10 | The `posts` table |
@@ -46,7 +46,7 @@ route.post("/posts/{post}/body", |post: Post, request: Request| async move {
 
 ```html
 <!-- resources/views/post.html -->
-<yrby-document id="editor" src="/posts/{{ post_id }}/body"></yrby-document>
+{{ yrby_document(body, id="editor") }}
 ```
 
 ```js
@@ -64,7 +64,11 @@ document.addEventListener("yrby:synced", ({ target, detail }) => {
 - **The route is the document.** Laravel finds the post from the URL. The
   editor posts each change to the route. yrby saves the change, then sends
   it to everyone else through Reverb.
-- **The tag opens the document** at its `src`, and `yrby:synced` hands the
+- **`yrby_document(body)` writes a `<yrby-document>` tag.** Here `body` is
+  the URL of the route above, because the app wrote that route itself. With
+  `route.documents`, as in the demo, the handler passes
+  `post.document("body")` and no URL is written anywhere.
+- **The tag opens the document,** and `yrby:synced` hands the
   page a Yjs document and a provider, which is what Tiptap's collaboration
   extensions take. The route tells the page where Reverb is, so there is
   nothing to configure in the browser.

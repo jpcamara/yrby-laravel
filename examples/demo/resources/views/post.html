@@ -6,8 +6,8 @@
     <form class="inline" method="POST" action="/logout">{{ csrf_field() }}<span class="muted">{{ name }}</span> <button type="submit">Sign out</button></form>
 </header>
 <p class="muted">Status: <span id="status">connecting</span> · Here now: <span id="people">just you</span>
-    · <button type="button" id="review">Add a note from the server</button>
+    · <button type="button" id="review" data-post-id="{{ post_id }}">Add a note from the server</button>
     · <a href="/posts/{{ post_id }}/read">Read</a></p>
-<yrby-document id="editor" src="{{ body }}" user="{{ user }}" data-post-id="{{ post_id }}"></yrby-document>
+{{ yrby_document(body, user=user, id="editor") }}
 <script type="module" src="/build/editor.js"></script>
 {% endblock %}

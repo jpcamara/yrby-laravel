@@ -3,6 +3,8 @@
 
 use laravel::container::Inject;
 use laravel::prelude::*;
+use serde::ser::Error as _;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 use yrby_core::yrs::Doc;
 
@@ -43,6 +45,32 @@ pub(crate) struct Binding {
     pub(crate) record_type: String,
     pub(crate) record_id: i64,
     pub(crate) name: String,
+}
+
+/// Handed to a page, a record's document is its URL
+/// ([`path`](CollaborativeDocument::path)), so nobody writes one by hand:
+///
+/// ```ignore
+/// view("post", data! { body => post.document("body") })          // {{ yrby_document(body) }}
+/// inertia::render("Post", props! { body => post.document("body") }) // useDocument(body)
+/// ```
+///
+/// A document with a key of its own has no URL to give: pass the URL of the
+/// route you wrote for it.
+impl Serialize for CollaborativeDocument {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(message) = &self.undeclared {
+            return Err(S::Error::custom(message));
+        }
+        if self.binding.is_none() {
+            return Err(S::Error::custom(format!(
+                "yrby-laravel: the document {:?} has a key of its own, so it has no URL to hand \
+                 to a page. Pass the URL of its route instead.",
+                self.key
+            )));
+        }
+        serializer.serialize_str(&self.path())
+    }
 }
 
 /// A document that belongs to no record, under a key of your choosing, such

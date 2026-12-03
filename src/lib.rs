@@ -26,6 +26,14 @@
 //! [`DocumentRoutes::document`] is the same for one document, at a URL of
 //! your choosing.
 //!
+//! The page never writes that URL. A handler passes the document to its
+//! view or its Inertia page, where it arrives as the URL:
+//!
+//! ```ignore
+//! view("post", data! { body => post.document("body") })
+//! // resources/views/post.html:  {{ yrby_document(body) }}
+//! ```
+//!
 //! A route that needs more than one policy check is an ordinary handler:
 //!
 //! ```ignore
@@ -79,6 +87,8 @@
 mod document;
 mod routes;
 mod store;
+#[cfg(feature = "minijinja")]
+mod tag;
 
 use std::sync::Arc;
 
@@ -193,6 +203,8 @@ impl ServiceProvider for YrbyServiceProvider {
         });
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
+        #[cfg(feature = "minijinja")]
+        app.views().minijinja(tag::register);
     }
 }
 

@@ -75,9 +75,6 @@ fn main() -> ExitCode {
             routing.health("/up").routes(|route: &mut Router| {
                 route.get("/", enter);
                 route.get("/r/{room}", show);
-                // Where the app was served on yrby.dev at first.
-                route.get("/live", moved);
-                route.get("/live/r/{room}", moved_room);
                 // A room's document. The editor posts each change here.
                 // yrby saves it, then sends it to everyone else in the
                 // room through Reverb.
@@ -115,17 +112,6 @@ fn page(live: &Live, room: String, shared: bool) -> View {
     )
     // A room is one visitor's, so nothing in front may keep a copy.
     .with_header("cache-control", "no-store")
-}
-
-async fn moved(live: Section<Live>) -> Redirect {
-    Redirect::to(format!("{}/", live.prefix))
-}
-
-async fn moved_room(
-    Params(room): Params<String>,
-    live: Section<Live>,
-) -> laravel::Result<Redirect> {
-    Ok(Redirect::to(format!("{}/r/{}", live.prefix, a_room(room)?)))
 }
 
 /// `POST /r/{room}/body`: one request from a room's editor.

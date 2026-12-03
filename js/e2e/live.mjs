@@ -177,8 +177,6 @@ await run("the live demo runs under a path of the site (sqlite, Reverb)", async 
   // A name that can't be a room is a 404.
   const bad = await fetch(`${SITE}/laravel/r/no.dots`);
   check(`a name that can't be a room is a 404 (${bad.status})`, bad.status === 404);
-  const old = await fetch(`${SITE}/laravel/live/r/abcdef1234`, { redirect: "manual" });
-  check(`the address the app first had sends people on (${old.headers.get("location")})`, old.headers.get("location") === "/laravel/r/abcdef1234");
 
   check(`no page threw an error${errors.length ? `: ${errors.join("; ")}` : ""}`, errors.length === 0);
   await browser.close();

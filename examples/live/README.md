@@ -60,6 +60,11 @@ handle_path /laravel/reverb/* {
 }
 ```
 
+Check how your host treats custom Caddy lines before adding these. On
+Hatchbox they replace the app's whole routing block instead of adding to
+it, so the block has to be kept alongside them (yrby's `site/README.md`
+has the full config).
+
 Two settings tell the app about that:
 
 | Setting | What it is |

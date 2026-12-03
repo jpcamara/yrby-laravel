@@ -8,8 +8,13 @@
 //! It runs behind a proxy that serves it under a path and strips that path
 //! before the request gets here (`LIVE_PREFIX`), so the app's own routes
 //! start at `/`.
+//!
+//! On yrby.dev it is the whole `/laravel` page. The site supplies its own
+//! `resources/views/room.html`, which is why the app has a `highlight`
+//! filter for that page's code samples.
 
 use std::process::ExitCode;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,7 +24,13 @@ use laravel::db;
 use laravel::http::middleware::{LimitBody, Throttle};
 use laravel::prelude::*;
 use laravel::view::View;
+use laravel::view::minijinja::Value as Markup;
 use serde_json::Value;
+use syntect::easy::HighlightLines;
+use syntect::highlighting::{Theme, ThemeSet};
+use syntect::html::{IncludeBackground, styled_line_to_highlighted_html};
+use syntect::parsing::SyntaxSet;
+use syntect::util::LinesWithEndings;
 use yrby_laravel::YrbyServiceProvider;
 
 /// The most a room's document may take in the database.
@@ -29,7 +40,7 @@ const ROOMS: i64 = 2_000;
 
 #[derive(Clone, Section)]
 pub struct Live {
-    /// The path the proxy serves the app under, such as `/laravel/live`.
+    /// The path the proxy serves the app under, such as `/laravel`.
     /// Links and URLs the pages use start with it.
     #[env("LIVE_PREFIX")]
     pub prefix: String,
@@ -48,6 +59,11 @@ fn main() -> ExitCode {
         .with_providers(|providers| {
             providers.add(YrbyServiceProvider);
         })
+        .with_views(|views, _| {
+            views.minijinja(|environment| {
+                environment.add_filter("highlight", highlight);
+            });
+        })
         .with_middleware(|middleware, _| {
             // The proxy is on this machine. Its X-Forwarded-For is the
             // visitor's address, which is what the rate limit counts by.
@@ -59,6 +75,9 @@ fn main() -> ExitCode {
             routing.health("/up").routes(|route: &mut Router| {
                 route.get("/", enter);
                 route.get("/r/{room}", show);
+                // Where the app was served on yrby.dev at first.
+                route.get("/live", moved);
+                route.get("/live/r/{room}", moved_room);
                 // A room's document. The editor posts each change here.
                 // yrby saves it, then sends it to everyone else in the
                 // room through Reverb.
@@ -71,27 +90,42 @@ fn main() -> ExitCode {
         .run()
 }
 
-/// `GET /`: a new room.
-async fn enter(live: Section<Live>) -> laravel::Result<Redirect> {
+/// `GET /`: the page, with a new room.
+async fn enter(live: Section<Live>) -> laravel::Result<View> {
     sweep(live.sweep_every).await?;
-    let room = laravel::str::random(10);
-    Ok(Redirect::to(format!("{}/r/{room}", live.prefix)))
+    Ok(page(&live, laravel::str::random(10), false))
 }
 
-/// `GET /r/{room}`: the room's page.
+/// `GET /r/{room}`: the page, in a room someone shared.
 async fn show(Params(room): Params<String>, live: Section<Live>) -> laravel::Result<View> {
-    let room = a_room(room)?;
-    Ok(view(
+    Ok(page(&live, a_room(room)?, true))
+}
+
+fn page(live: &Live, room: String, shared: bool) -> View {
+    view(
         "room",
         data! {
             base => &live.prefix,
+            // Whether the visitor came by a room's link.
+            shared => shared,
             path => format!("{}/r/{room}", live.prefix),
-            // The URL of the route below, for the page's tag.
+            // The URL of the document's route, for the page's tag.
             body => format!("{}/r/{room}/body", live.prefix),
         },
     )
     // A room is one visitor's, so nothing in front may keep a copy.
-    .with_header("cache-control", "no-store"))
+    .with_header("cache-control", "no-store")
+}
+
+async fn moved(live: Section<Live>) -> Redirect {
+    Redirect::to(format!("{}/", live.prefix))
+}
+
+async fn moved_room(
+    Params(room): Params<String>,
+    live: Section<Live>,
+) -> laravel::Result<Redirect> {
+    Ok(Redirect::to(format!("{}/r/{}", live.prefix, a_room(room)?)))
 }
 
 /// `POST /r/{room}/body`: one request from a room's editor.
@@ -176,4 +210,41 @@ async fn sweep(every: u64) -> laravel::Result<()> {
         yrby_laravel::document(key).forget().await?;
     }
     Ok(())
+}
+
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static THEME: LazyLock<Theme> = LazyLock::new(|| {
+    let mut themes = ThemeSet::load_defaults().themes;
+    themes
+        .remove("InspiredGitHub")
+        .expect("syntect ships this theme")
+});
+
+/// `{% filter highlight("rust") %}...{% endfilter %}`: a code sample as
+/// highlighted HTML, for a page that explains itself. It writes what
+/// yrby.dev's other pages get from Commonmarker, which uses the same
+/// highlighter and theme, so samples look the same across the site.
+fn highlight(source: String, language: String) -> Markup {
+    let syntax = SYNTAXES
+        .find_syntax_by_token(&language)
+        .unwrap_or_else(|| SYNTAXES.find_syntax_plain_text());
+    let mut highlighter = HighlightLines::new(syntax, &THEME);
+    let mut html = format!(
+        "<pre lang=\"{}\" style=\"background-color:#ffffff;\"><code>",
+        language.replace(|character: char| !character.is_ascii_alphanumeric(), "")
+    );
+    let source = format!("{}\n", source.trim());
+    for line in LinesWithEndings::from(&source) {
+        let line = highlighter
+            .highlight_line(line, &SYNTAXES)
+            .ok()
+            .and_then(|regions| {
+                styled_line_to_highlighted_html(&regions, IncludeBackground::No).ok()
+            })
+            // A line the highlighter can't read is shown plain.
+            .unwrap_or_else(|| laravel::view::minijinja::HtmlEscape(line).to_string());
+        html.push_str(&line);
+    }
+    html.push_str("</code></pre>");
+    Markup::from_safe_string(html)
 }

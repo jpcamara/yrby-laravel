@@ -14,7 +14,10 @@ const names = ["Ada", "Grace", "Linus", "Margaret", "Alan", "Barbara", "Edsger",
 const colors = ["#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed", "#0891b2", "#dc2626", "#65a30d"];
 const pick = Math.floor(Math.random() * names.length);
 const user = { name: names[pick], color: colors[pick] };
-document.querySelector("#me").textContent = user.name;
+// A page shows what it wants of these: its own name, a status line, who
+// else is here.
+const show = (element, text) => { if (element) element.textContent = text; };
+show(document.querySelector("#me"), user.name);
 document.querySelector("yrby-document").setAttribute("user", JSON.stringify(user));
 
 let editor;
@@ -33,7 +36,7 @@ document.addEventListener("yrby:synced", ({ target, detail }) => {
 
   const showStatus = () => {
     if (target.dataset.refused) return;
-    status.textContent = session.hasPending ? "saving" : provider.status === "synced" ? "saved" : provider.status;
+    show(status, session.hasPending ? "saving" : provider.status === "synced" ? "saved" : provider.status);
   };
   provider.onStatusChange(showStatus);
   doc.on("update", () => queueMicrotask(showStatus));
@@ -43,7 +46,7 @@ document.addEventListener("yrby:synced", ({ target, detail }) => {
     const others = [...awareness.getStates()]
       .filter(([clientId, state]) => clientId !== doc.clientID && state?.user?.name)
       .map(([, state]) => state.user.name);
-    people.textContent = others.length ? others.sort().join(", ") : "just you";
+    show(people, others.length ? others.sort().join(", ") : "just you");
   };
   awareness.on("change", showPeople);
   showPeople();
@@ -56,5 +59,5 @@ document.addEventListener("yrby:synced", ({ target, detail }) => {
 document.addEventListener("yrby:refused", ({ target }) => {
   target.dataset.refused = "true";
   editor?.setEditable(false);
-  status.textContent = "this room is full, or the demo is busy: open a new room";
+  show(status, "this room is full, or the demo is busy: open a new room");
 });

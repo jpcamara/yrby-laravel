@@ -6,8 +6,7 @@
     <meta name="robots" content="noindex">
     <title>yrby-laravel, live</title>
     <style>
-        /* Light, whatever the visitor's system says, because the page
-           around the frame on yrby.dev is always light. */
+        /* Light, whatever the visitor's system says. */
         :root {
             color-scheme: light;
             --page: #f4f1eb; --text: #1c1917; --muted: #57534e; --faint: #78716c;
@@ -24,6 +23,8 @@
         /* Other people's carets, drawn by Tiptap's CollaborationCaret. */
         .collaboration-carets__caret { border-left: 2px solid; margin-left: -1px; position: relative; }
         .collaboration-carets__label { position: absolute; top: -1.3em; left: -2px; font-size: .7rem; padding: 0 .3rem; border-radius: .25rem; color: #fff; white-space: nowrap; user-select: none; }
+        .how { margin: 1rem 0 .25rem; color: var(--muted); font-size: .8rem; }
+        pre { margin: 0 0 1rem; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: .5rem; font-size: .8rem; overflow-x: auto; }
         footer { color: var(--faint); font-size: .75rem; }
     </style>
 </head>
@@ -33,9 +34,13 @@
     <a id="share" href="{{ path }}" target="_blank" rel="noopener">Open this room in another window ↗</a>
 </div>
 {{ yrby_document(body, id="editor") }}
+<p class="how">A room is one line on the server:</p>
+{% filter highlight("rust") %}{% raw %}
+yrby_laravel::document(format!("live/{room}")).sync(&request).await
+{% endraw %}{% endfilter %}
 <footer>
-    This frame is a Laravel Rust app running yrby-laravel. Changes are saved in its database, then sent to the room through Reverb.
-    A room is deleted after a day without changes. <a href="{{ base }}/" target="_top">New room</a>
+    This page is a Laravel Rust app running yrby-laravel. Changes are saved in its database, then sent to the room through Reverb.
+    A room is deleted after a day without changes. <a href="{{ base }}/">New room</a>
 </footer>
 <script type="module" src="{{ base }}/build/room.js"></script>
 </body>

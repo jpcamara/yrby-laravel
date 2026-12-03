@@ -724,8 +724,9 @@ The same things, said the Laravel way:
 There are three example apps. [`examples/minimal`](examples/minimal) is the
 smallest one that works: one model, one page, no sign-in, about 90 lines of
 Rust and JavaScript. [`examples/live`](examples/live) is the one running at
-[yrby.dev/laravel](https://yrby.dev/laravel): open to anyone, a room per
-visitor, with limits in place of sign-in. `examples/demo`, below, has
+[yrby.dev/laravel](https://yrby.dev/laravel), which that whole page is
+served by: open to anyone, a room per visitor, with limits in place of
+sign-in. `examples/demo`, below, has
 sign-in, a document per post and a policy.
 
 ```sh
@@ -778,8 +779,8 @@ Her next keystroke is refused and her page says so.
   - signing out works.
 - **The live demo** (`npm run e2e:live`) runs behind a proxy that serves the
   app and Reverb under paths of one origin, as it is deployed: a visit gets
-  a room, two windows edit it together inside a frame, the app sets no
-  cookies, idle rooms are deleted and a room over its size is refused.
+  a room, two windows edit it together, the app sets no cookies, idle rooms
+  are deleted and a room over its size is refused.
 - **From Node clients** (`npm run e2e`): catching up after a disconnect, large
   pastes, compaction, and who may open a post's document or join its channel:
   not a guest, not another team's member, not a request without Laravel's

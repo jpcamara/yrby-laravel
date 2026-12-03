@@ -1,10 +1,14 @@
-# The demo behind yrby.dev/laravel
+# The app behind yrby.dev/laravel
 
 A Laravel Rust app anyone can open. Each visitor gets a room, and everyone
 in a room edits one document together: text, carets and names, saved in
 SQLite and sent through Reverb. Nobody signs in.
 
-It is the app in the frame on [yrby.dev/laravel](https://yrby.dev/laravel).
+[yrby.dev/laravel](https://yrby.dev/laravel) is this app. The rest of that
+site is a Rails app, and the proxy in front of both sends `/laravel` here.
+The page you get there is the site's own template, rendered by this app
+(see [The page on yrby.dev](#the-page-on-yrbydev)). Run from this
+directory, the app shows a plain page of its own.
 For the smallest app, see [`examples/minimal`](../minimal). For sign-in and
 a policy, see [`examples/demo`](../demo).
 
@@ -20,8 +24,8 @@ cargo run                           # http://localhost:8000
 cargo run -- reverb:start           # in another terminal
 ```
 
-Open http://localhost:8000 and you land in a new room. Open the room's link
-in a second window and type in either.
+Open http://localhost:8000 and the page has a new room. Open the room's
+link in a second window and type in either.
 
 ## What it does in place of sign-in
 
@@ -48,15 +52,19 @@ do:
 ## Running under a path of another site
 
 On yrby.dev the app is not at the root of a domain. Caddy serves it under
-`/laravel/live` and Reverb under `/laravel/reverb`, and strips those paths
+`/laravel` and Reverb under `/laravel/reverb`, and strips those paths
 before passing requests on, so the app's own routes start at `/`:
 
 ```
-handle_path /laravel/live/* {
-	reverse_proxy 127.0.0.1:4710
-}
 handle_path /laravel/reverb/* {
 	reverse_proxy 127.0.0.1:4711
+}
+handle_path /laravel/* {
+	reverse_proxy 127.0.0.1:4710
+}
+handle /laravel {
+	rewrite * /
+	reverse_proxy 127.0.0.1:4710
 }
 ```
 
@@ -69,12 +77,35 @@ Two settings tell the app about that:
 
 | Setting | What it is |
 |---|---|
-| `LIVE_PREFIX=/laravel/live` | The path the app is served under. The links and URLs its pages use start with it. |
+| `LIVE_PREFIX=/laravel` | The path the app is served under. The links and URLs its pages use start with it. |
 | `YRBY_REVERB_URL=https://yrby.dev/laravel/reverb` | Where browsers reach Reverb. The app itself still publishes straight to Reverb on `REVERB_HOST` and `REVERB_PORT`. |
 
 `npm run e2e:live` (from `js/`) runs the app this way, behind a small proxy
-that does what the Caddy lines do, with the demo in a frame on a page of
-the same origin.
+that does what the Caddy lines do.
+
+## The page on yrby.dev
+
+The app renders one view, `room`, for `/` (a new room) and `/r/{room}` (a
+room someone shared). It gives the view four values:
+
+| Value | What it is |
+|---|---|
+| `body` | The URL of the room's document, for `{{ yrby_document(body) }}`. |
+| `path` | The room's own URL, for a link to share. |
+| `base` | The path the app is served under, for links and the script. |
+| `shared` | Whether the visitor came by a room's link. |
+
+yrby.dev replaces `resources/views/room.html` with its own page, which
+extends the site's layout and explains yrby-laravel around the editor. The
+site's repository holds that template, and its deploy copies it in after
+unpacking this app. Two things here exist for that page:
+
+- **`{% filter highlight("rust") %}`** turns a code sample into highlighted
+  HTML with [syntect](https://crates.io/crates/syntect), in the theme the
+  site's other pages use, so samples look the same across the site.
+- **`public/build/room.js`** binds the editor to the page's
+  `<yrby-document>`. It fills in `#me`, `#status` and `#people` if the page
+  has them.
 
 ## How it gets to the server
 
@@ -88,7 +119,7 @@ On the server, each deploy downloads that, unpacks it and runs
 mkdir -p ~/yrby-laravel-live
 curl -fsSL https://github.com/jpcamara/yrby-laravel/releases/download/live/yrby-laravel-live-x86_64-linux.tar.gz \
   | tar -xz -C ~/yrby-laravel-live
-~/yrby-laravel-live/install https://yrby.dev /laravel/live /laravel/reverb 4710 4711
+~/yrby-laravel-live/install https://yrby.dev /laravel /laravel/reverb 4710 4711
 ```
 
 `install` writes `.env` from its arguments, keeps the app key and the Reverb

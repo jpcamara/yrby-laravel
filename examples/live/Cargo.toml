@@ -11,3 +11,5 @@ publish = false
 laravel-rust = { version = "0.1.4", default-features = false, features = ["database-sqlite", "minijinja", "reverb"] }
 yrby-laravel = { path = "../.." }
 serde_json = "1"
+# Highlights the code samples of the page yrby.dev serves from this app.
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }

@@ -1,10 +1,9 @@
-// End-to-end, in real browser pages, for examples/live: the demo behind
+// End-to-end, in real browser pages, for examples/live: the app behind
 // yrby.dev/laravel. The app runs the way it does there, behind a proxy that
 // serves it and Reverb under paths of one origin and strips them:
 //
-//   /laravel            a page with the demo in a frame (the site's page)
-//   /laravel/live/*  -> the app
-//   /laravel/reverb/* -> Reverb, WebSocket included
+//   /laravel, /laravel/* -> the app
+//   /laravel/reverb/*    -> Reverb, WebSocket included
 //
 // Run from js/ after `npm run build`:
 //
@@ -49,15 +48,16 @@ const env = {
   REVERB_SERVER_PORT: String(WS_PORT),
   // Where browsers reach it, through the proxy.
   YRBY_REVERB_URL: `${SITE}/laravel/reverb`,
-  LIVE_PREFIX: "/laravel/live",
+  LIVE_PREFIX: "/laravel",
   // Look for rooms to delete on every visit to the front page.
   LIVE_SWEEP_EVERY: "0",
   SERVER_HOST: "127.0.0.1",
   SERVER_PORT: String(APP_PORT),
 };
 
-// The proxy: what Caddy's `handle_path` does for the two paths.
-const routes = [["/laravel/live", APP_PORT], ["/laravel/reverb", WS_PORT]];
+// The proxy: what Caddy's `handle_path` does for the two paths. The longer
+// one is tried first.
+const routes = [["/laravel/reverb", WS_PORT], ["/laravel", APP_PORT]];
 const upstream = (url) => {
   for (const [prefix, port] of routes) {
     if (url === prefix || url.startsWith(`${prefix}/`) || url.startsWith(`${prefix}?`)) {
@@ -67,10 +67,6 @@ const upstream = (url) => {
   return null;
 };
 const proxy = http.createServer((request, response) => {
-  if (request.url === "/laravel") {
-    response.writeHead(200, { "content-type": "text/html" });
-    return response.end(`<!doctype html><title>the site's page</title><iframe id="live" src="/laravel/live/" width="900" height="500"></iframe>`);
-  }
   const to = upstream(request.url);
   if (!to) return response.writeHead(404).end();
   const forwarded = { ...request.headers, "x-forwarded-for": request.socket.remoteAddress, "x-forwarded-proto": "http" };
@@ -108,76 +104,81 @@ const browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH
 const errors = [];
 const watch = (name, page) => page.on("pageerror", (error) => errors.push(`${name}: ${error.message}`));
 const sqlite = (query) => execFileSync("sqlite3", ["-cmd", ".timeout 5000", SQLITE, query], { encoding: "utf8" }).trim();
-const text = (frame) => frame.evaluate(() => window.yrby?.editor.getText() ?? null);
-const saved = (frame) => async () => (await frame.textContent("#status")) === "saved";
-async function typeInto(frame, words) {
-  await frame.locator("#editor .tiptap").click();
-  await frame.page().keyboard.press("ControlOrMeta+End");
-  await frame.page().keyboard.type(words);
+const text = (page) => page.evaluate(() => window.yrby?.editor.getText() ?? null);
+const saved = (page) => async () => (await page.textContent("#status")) === "saved";
+const room = (page) => page.getAttribute("#share", "href");
+async function typeInto(page, words) {
+  await page.locator("#editor .tiptap").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(words);
 }
 
 await run("the live demo runs under a path of the site (sqlite, Reverb)", async () => {
-  await healthy(`${SITE}/laravel/live/up`);
-  // The site's page, with the demo in a frame, as yrby.dev/laravel has it.
+  await healthy(`${SITE}/laravel/up`);
+  // The page is the app's front page, under the site's path. A visit gets a
+  // room of its own with no redirect.
   const context = await browser.newContext();
-  const site = await context.newPage();
-  watch("the site's page", site);
-  await site.goto(`${SITE}/laravel`);
-  const frame = await (await site.waitForSelector("#live")).contentFrame();
-  await frame.waitForURL(/\/laravel\/live\/r\/[A-Za-z0-9_-]{6,24}$/);
-  const room = new URL(frame.url()).pathname;
-  check(`a visit gets a room of its own, under the site's path (${room})`, room.startsWith("/laravel/live/r/"));
-  await waitFor("the frame opens the room's document", saved(frame));
+  const first = await context.newPage();
+  watch("the first window", first);
+  const landed = await first.goto(`${SITE}/laravel`);
+  check(`the page is served at the site's path (${landed.status()} ${new URL(first.url()).pathname})`,
+    landed.status() === 200 && new URL(first.url()).pathname === "/laravel");
+  const path = await room(first);
+  check(`a visit gets a room of its own (${path})`, /^\/laravel\/r\/[A-Za-z0-9_-]{6,24}$/.test(path));
+  await waitFor("the page opens the room's document", saved(first));
+  check("the page's code sample is highlighted by the app", (await first.locator('pre[lang="rust"] span[style*="color"]').count()) > 1);
 
   // The room's link, opened in another window, is the same room.
-  const other = await (await browser.newContext()).newPage();
-  watch("the other window", other);
-  await other.goto(SITE + (await frame.getAttribute("#share", "href")));
-  const second = other.mainFrame();
+  const second = await (await browser.newContext()).newPage();
+  watch("the second window", second);
+  await second.goto(SITE + path);
+  check("the room's link shows the same room", (await room(second)) === path);
   await waitFor("another window opens the same room", saved(second));
 
-  await typeInto(frame, "Hello from the frame.");
-  await waitFor("the other window sees what the frame types", async () => (await text(second)) === "Hello from the frame.");
+  await typeInto(first, "Hello from one window.");
+  await waitFor("the other window sees what the first types", async () => (await text(second)) === "Hello from one window.");
   await typeInto(second, " And back.");
-  const both = "Hello from the frame. And back.";
-  await waitFor("the frame sees what the other window types", async () => (await text(frame)) === both);
+  const both = "Hello from one window. And back.";
+  await waitFor("the first sees what the other types", async () => (await text(first)) === both);
   await waitFor("each shows the other's caret, with a name on it", async () =>
-    (await frame.locator("#editor .collaboration-carets__label").count()) === 1 &&
+    (await first.locator("#editor .collaboration-carets__label").count()) === 1 &&
     (await second.locator("#editor .collaboration-carets__label").count()) === 1);
-  await waitFor("and names who else is here", async () => (await frame.textContent("#people")) !== "just you");
-  await waitFor("everything is saved", async () => (await saved(frame)()) && (await saved(second)()));
+  await waitFor("and names who else is here", async () => (await first.textContent("#people")) !== "just you");
+  await waitFor("everything is saved", async () => (await saved(first)()) && (await saved(second)()));
 
-  const key = `live/${room.split("/").pop()}`;
+  const key = `live/${path.split("/").pop()}`;
   check("the room is one document, with a key of its own", sqlite(`SELECT key FROM y_documents`) === key);
   check("the app sets no cookies on the site's origin", (await context.cookies()).length === 0);
 
   // A reload of the room comes back from the database.
-  await other.reload();
-  await waitFor("a reload loads the room from the database", async () => (await text(other.mainFrame())) === both);
+  await second.reload();
+  await waitFor("a reload loads the room from the database", async () => (await text(second)) === both);
 
   // A visit to the front page deletes the rooms nobody has written in for
   // a day, and no others.
   const rooms = () => sqlite("SELECT count(*) FROM y_documents");
-  await fetch(`${SITE}/laravel/live/`, { redirect: "manual" });
+  await fetch(`${SITE}/laravel`);
   check("a room written in today is kept", rooms() === "1");
   const before = "strftime('%Y-%m-%d %H:%M:%f', 'now', '-2 days')";
   sqlite(`UPDATE y_documents SET updated_at = ${before}`);
-  await fetch(`${SITE}/laravel/live/`, { redirect: "manual" });
+  await fetch(`${SITE}/laravel`);
   check("so is one whose last change is recent, whatever its snapshot's date", rooms() === "1");
   sqlite(`UPDATE y_document_updates SET created_at = ${before}`);
   sqlite(`INSERT INTO y_documents (key, created_at, updated_at) VALUES ('post/1/body', ${before}, ${before})`);
-  await fetch(`${SITE}/laravel/live/`, { redirect: "manual" });
+  await fetch(`${SITE}/laravel`);
   const left = sqlite("SELECT group_concat(key) FROM y_documents");
   check(`a room untouched for a day is deleted, with its changes, and nothing else is (${left})`,
     left === "post/1/body" && sqlite("SELECT count(*) FROM y_document_updates") === "0");
 
   // A room past its size limit is refused.
   sqlite(`INSERT INTO y_documents (key, state, created_at, updated_at) VALUES ('${key}', zeroblob(300000), ${before}, ${before})`);
-  const full = await fetch(`${SITE}${room}/body`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ op: "open" }) });
+  const full = await fetch(`${SITE}${path}/body`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ op: "open" }) });
   check(`a room past its size limit is refused (${full.status})`, full.status === 403);
   // A name that can't be a room is a 404.
-  const bad = await fetch(`${SITE}/laravel/live/r/no.dots`);
+  const bad = await fetch(`${SITE}/laravel/r/no.dots`);
   check(`a name that can't be a room is a 404 (${bad.status})`, bad.status === 404);
+  const old = await fetch(`${SITE}/laravel/live/r/abcdef1234`, { redirect: "manual" });
+  check(`the address the app first had sends people on (${old.headers.get("location")})`, old.headers.get("location") === "/laravel/r/abcdef1234");
 
   check(`no page threw an error${errors.length ? `: ${errors.join("; ")}` : ""}`, errors.length === 0);
   await browser.close();

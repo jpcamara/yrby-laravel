@@ -2,7 +2,7 @@
 # Sets the app up in the directory this script is in, after a release has
 # been unpacked there. Run it on every deploy:
 #
-#   ./install https://example.com /laravel/live /laravel/reverb 4710 4711
+#   ./install https://example.com /laravel /laravel/reverb 4710 4711
 #
 # The arguments are the site's origin, the path the proxy serves the app
 # under, the path it serves Reverb under, and the local ports the app and
@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 origin=${1:?the site origin, such as https://example.com}
-prefix=${2:?the path the app is served under, such as /laravel/live}
+prefix=${2:?the path the app is served under, such as /laravel}
 reverb=${3:?the path Reverb is served under, such as /laravel/reverb}
 port=${4:?the port the app listens on}
 reverb_port=${5:?the port Reverb listens on}

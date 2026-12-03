@@ -197,8 +197,6 @@ route.post("/pad", |request: Request| async move {
 });
 ```
 
-[`examples/minimal`](examples/minimal) is a whole app built on that route.
-
 ### 6. Run the app and Reverb
 
 ```sh
@@ -597,8 +595,8 @@ The same things, said the Laravel way:
 ### Try the demo
 
 There are two example apps. [`examples/minimal`](examples/minimal) is the
-smallest one that works: one page, one shared document, no sign-in, about
-60 lines of Rust and JavaScript. `examples/demo`, below, has sign-in, a
+smallest one that works: one model, one page, no sign-in, about 90 lines of
+Rust and JavaScript. `examples/demo`, below, has sign-in, a
 document per post and a policy.
 
 ```sh

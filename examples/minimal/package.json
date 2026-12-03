@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild resources/js/pad.js --bundle --format=esm --target=es2022 --outdir=public/build --log-level=warning"
+    "build": "esbuild resources/js/post.js --bundle --format=esm --target=es2022 --outdir=public/build --log-level=warning"
   },
   "dependencies": {
     "@tiptap/core": "^3.35.1",

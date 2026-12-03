@@ -1,5 +1,5 @@
 // End-to-end, in real browser pages, for examples/minimal: two windows open
-// the one page the app has and edit its shared document. Nobody signs in.
+// the one page the app has and edit its post's body together. Nobody signs in.
 //
 // Run from js/ after `npm run build`:
 //
@@ -70,7 +70,7 @@ const typeInto = async (page, words) => {
 };
 const sqlite = (query) => execFileSync("sqlite3", ["-cmd", ".timeout 5000", SQLITE, query], { encoding: "utf8" }).trim();
 
-await run("two windows edit the minimal app's pad together (sqlite, Reverb)", async () => {
+await run("two windows edit the minimal app's post together (sqlite, Reverb)", async () => {
   // The app has no routes but its own two, so wait on the page itself.
   await healthy(APP);
   await sleep(500);
@@ -89,8 +89,9 @@ await run("two windows edit the minimal app's pad together (sqlite, Reverb)", as
     (await first.locator("#editor .collaboration-carets__label").count()) === 1);
 
   await waitFor("everything is saved", async () => (await synced(first)()) && (await synced(second)()));
-  const rows = sqlite(`SELECT count(*) FROM y_documents WHERE "key" = 'pad'`);
-  check(`the pad is one document in the database (${rows})`, rows === "1");
+  const rows = sqlite(`SELECT "key" || ' ' || record_type || ' ' || record_id || ' ' || name FROM y_documents`);
+  check(`the body is one document, bound to the post (${rows})`, rows === "post/1/body post 1 body");
+  check("and the app has the one post", sqlite("SELECT count(*) FROM posts") === "1");
 
   const third = await open("a window opened later");
   await waitFor("a window opened later loads it from the database", async () => (await text(third)) === both);

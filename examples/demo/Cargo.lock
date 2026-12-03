@@ -2328,7 +2328,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "lexical-yjs-html"
 version = "0.2.1"
-source = "git+https://github.com/jpcamara/yrby?branch=feat%2Frust-editor-renderers#149f66884cb9317e3ddcbd824af75501b80670de"
+source = "git+https://github.com/jpcamara/yrby?branch=main#3b091c9a7ea6693b57f07c178f8056a9c105b123"
 dependencies = [
  "serde_json",
  "yjs-html-core",
@@ -2744,7 +2744,7 @@ dependencies = [
 [[package]]
 name = "prosemirror-yjs-html"
 version = "0.2.1"
-source = "git+https://github.com/jpcamara/yrby?branch=feat%2Frust-editor-renderers#149f66884cb9317e3ddcbd824af75501b80670de"
+source = "git+https://github.com/jpcamara/yrby?branch=main#3b091c9a7ea6693b57f07c178f8056a9c105b123"
 dependencies = [
  "serde_json",
  "yjs-html-core",
@@ -3553,7 +3553,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -4367,7 +4367,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 [[package]]
 name = "yjs-html-core"
 version = "0.2.1"
-source = "git+https://github.com/jpcamara/yrby?branch=feat%2Frust-editor-renderers#149f66884cb9317e3ddcbd824af75501b80670de"
+source = "git+https://github.com/jpcamara/yrby?branch=main#3b091c9a7ea6693b57f07c178f8056a9c105b123"
 dependencies = [
  "serde_json",
  "yrs",
@@ -4399,7 +4399,7 @@ dependencies = [
 [[package]]
 name = "yrby-core"
 version = "0.1.0"
-source = "git+https://github.com/jpcamara/yrby?branch=main#ee94f360ab6b15a067d5bf7e3ea12d0de75b4a1a"
+source = "git+https://github.com/jpcamara/yrby?branch=main#3b091c9a7ea6693b57f07c178f8056a9c105b123"
 dependencies = [
  "async-trait",
  "base64 0.23.1",

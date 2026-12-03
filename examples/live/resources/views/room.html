@@ -6,18 +6,12 @@
     <meta name="robots" content="noindex">
     <title>yrby-laravel, live</title>
     <style>
-        /* Light or dark with the visitor's system, as the page around the
-           frame on yrby.dev is. */
+        /* Light, whatever the visitor's system says, because the page
+           around the frame on yrby.dev is always light. */
         :root {
-            color-scheme: light dark;
+            color-scheme: light;
             --page: #f4f1eb; --text: #1c1917; --muted: #57534e; --faint: #78716c;
             --field: #fffdf9; --line: #d6d3d1; --focus: #a8a29e; --link: #be123c;
-        }
-        @media (prefers-color-scheme: dark) {
-            :root {
-                --page: #09090b; --text: #e4e4e7; --muted: #a1a1aa; --faint: #71717a;
-                --field: #18181b; --line: #27272a; --focus: #52525b; --link: #fb7185;
-            }
         }
         body { margin: 0; padding: 1rem; background: var(--page); color: var(--text); font: 15px/1.6 system-ui, sans-serif; }
         a { color: var(--link); text-underline-offset: 2px; }

@@ -39,7 +39,8 @@
     "e2e": "node --no-warnings e2e/sync.mjs",
     "e2e:browser": "node --no-warnings e2e/browser.mjs",
     "e2e:minimal": "node --no-warnings e2e/minimal.mjs",
-    "e2e:live": "node --no-warnings e2e/live.mjs"
+    "e2e:live": "node --no-warnings e2e/live.mjs",
+    "record": "node --no-warnings e2e/record.mjs"
   },
   "peerDependencies": {
     "react": ">=18",

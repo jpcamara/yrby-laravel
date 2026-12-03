@@ -31,7 +31,14 @@ async function signIn(page, email) {
   await page.waitForLoadState("load");
 }
 const editorText = (page) => page.evaluate(() => window.yrby?.editor.getText() ?? null);
-const status = (page) => page.textContent("#status");
+// The state the page's status line is in. The post's page shows friendlier
+// words than these, and keeps the state itself in `data-state`.
+const status = (page) => page.evaluate(() => {
+  const line = document.querySelector("#status");
+  return line?.dataset.state ?? line?.textContent ?? null;
+});
+// Who the page says is here: one avatar each, with the name as its title.
+const people = (page) => page.$$eval("#people span", (avatars) => avatars.map((avatar) => avatar.title).join(", "));
 const synced = (page) => async () => (await status(page)) === "synced";
 const typeInto = async (page, text) => {
   await page.locator("#editor .tiptap").click();
@@ -52,8 +59,8 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
   await signIn(grace, "grace@example.com");
   await waitFor("Grace's editor opens the document", synced(grace));
 
-  await waitFor("Ada sees that Grace is here", async () => (await ada.textContent("#people")) === "Grace");
-  await waitFor("Grace sees that Ada is here", async () => (await grace.textContent("#people")) === "Ada");
+  await waitFor("Ada sees that Grace is here", async () => (await people(ada)) === "Grace");
+  await waitFor("Grace sees that Ada is here", async () => (await people(grace)) === "Ada");
 
   await typeInto(ada, "Hello from Ada.");
   await waitFor("Grace sees Ada's typing", async () => (await editorText(grace)) === "Hello from Ada.");
@@ -61,12 +68,6 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
   await waitFor("Ada sees Grace's typing", async () => (await editorText(ada)) === "Hello from Ada. And from Grace.");
   await waitFor("Ada sees Grace's caret, labelled with her name", async () =>
     (await ada.locator("#editor .collaboration-carets__label").allTextContents()).includes("Grace"));
-
-  // SCREENSHOT=path saves Ada's page here, with Grace's caret in it.
-  if (process.env.SCREENSHOT) {
-    await ada.setViewportSize({ width: 760, height: 420 });
-    await ada.screenshot({ path: process.env.SCREENSHOT });
-  }
 
   // The server writes into the document too (`yrby.edit` in the demo's
   // `posts::review`). Open editors get it like anyone else's change.
@@ -108,6 +109,10 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
   await waitFor("and still receives changes", async () => (await editorText(react)) === "From React. And back.");
   await typeInto(react, " Still here.");
   await waitFor("and still sends them", async () => (await editorText(plain)).includes("Still here."));
+  await react.click(".toolbar button:text-is('Bold')");
+  await react.keyboard.type(" Bold.");
+  await waitFor("the React page's toolbar formats what is typed next", async () =>
+    (await plain.evaluate(() => window.yrby.editor.getHTML())).includes("<strong> Bold.</strong>"));
   await react.close();
 
   // And as a Vue component, with the Vue useDocument. Ada opens the same
@@ -144,13 +149,16 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
     "<ol><li><p>first</p></li></ol>" +
     "<blockquote><p>Quoted.</p></blockquote>" +
     '<pre><code class="language-rust">let x = 1 &lt; 2;</code></pre>' +
-    "<hr><p>The end.</p>").run());
+    "<hr><p>The end, <mark>marked</mark> and <u>underlined</u>.</p>" +
+    '<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>done</p></li>' +
+    '<li data-type="taskItem" data-checked="false"><p>to do</p></li></ul>').run());
   await waitFor("Grace's formatting is saved", synced(plain));
   const read = await plain.evaluate(async () => (await fetch("/posts/3/read")).text());
   const between = (html, open, close) => html.slice(html.indexOf(open) + open.length, html.indexOf(close, html.indexOf(open)));
-  const rendered = between(read, '<article id="body">', "</article>");
+  const rendered = between(read, '<article id="body" class="card prose">', "</article>");
   const fromEditor = await plain.evaluate(() => window.yrby.editor.getHTML());
-  check("the server renders the same HTML the editor gives", rendered === fromEditor && rendered.includes("<h2>Plan</h2>"));
+  check("the server renders the same HTML the editor gives, task list and highlight included",
+    rendered === fromEditor && rendered.includes("<h2>Plan</h2>") && rendered.includes('data-type="taskList"') && rendered.includes("<mark>marked</mark>"));
   if (rendered !== fromEditor) console.log(`  server: ${rendered}\n  editor: ${fromEditor}`);
   const text = between(read, '<pre id="text">', "</pre>");
   check("and reads it as plain text, a line per block",

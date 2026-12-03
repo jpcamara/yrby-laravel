@@ -11,6 +11,6 @@
     <label for="password">Password</label>
     <input id="password" name="password" type="password" required>
     {% if error("password") %}<p class="error">{{ error("password") }}</p>{% endif %}
-    <p><button type="submit">Sign in</button></p>
+    <p><button class="primary" type="submit">Sign in</button></p>
 </form>
 {% endblock %}

@@ -1,10 +1,10 @@
 {% extends "layout" %}
 {% block title %}{{ title }}{% endblock %}
 {% block body %}
-<header>
+<div class="heading">
     <h1>{{ title }}</h1>
-    <span class="muted">{{ name }} · the Vue page</span>
-</header>
+    <span class="muted">the Vue page</span>
+</div>
 <div id="root"
      data-body="{{ body }}"
      data-user-name="{{ name }}"></div>

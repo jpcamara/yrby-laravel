@@ -1,12 +1,9 @@
 {% extends "layout" %}
 {% block body %}
-<header>
-    <h1>Posts</h1>
-    <form class="inline" method="POST" action="/logout">{{ csrf_field() }}<span class="muted">{{ name }}</span> <button type="submit">Sign out</button></form>
-</header>
-<ul>
+<h1>Posts</h1>
+<ul class="posts">
     {% for post in posts %}
-    <li><a href="/posts/{{ post.id }}">{{ post.title }}</a>{% if post.written %} <span class="muted">· has a draft</span>{% endif %}</li>
+    <li><a href="/posts/{{ post.id }}">{{ post.title }}</a>{% if post.written %}<span class="muted">has a draft</span>{% endif %}</li>
     {% else %}
     <li class="muted">Your team has no posts.</li>
     {% endfor %}

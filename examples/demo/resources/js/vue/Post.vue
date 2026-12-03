@@ -15,7 +15,7 @@ const { document, refused } = useDocument(() => props.body, { user });
 
 <template>
   <p class="muted">
-    Status: <span id="status">{{ refused ? `no access (${refused})` : document ? "synced" : "connecting" }}</span>
+    <span id="status" :data-state="refused ? 'no access' : document ? 'synced' : 'connecting'">{{ refused ? `no access (${refused})` : document ? "synced" : "connecting" }}</span>
   </p>
   <!-- `document` is null until it has caught up with the server. -->
   <Editor v-if="document" :document="document" :user="user" :editable="!refused" />

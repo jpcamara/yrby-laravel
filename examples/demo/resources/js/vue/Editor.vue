@@ -28,5 +28,5 @@ watch(editor, (editor) => (window.yrby = { editor, session: props.document.sessi
 </script>
 
 <template>
-  <EditorContent id="editor" :editor="editor" />
+  <EditorContent id="editor" class="card prose" :editor="editor" />
 </template>

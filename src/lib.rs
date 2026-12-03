@@ -482,12 +482,11 @@ impl Yrby {
 
     /// The private channel a document's changes go out on, without Pusher's
     /// `private-` prefix: `yrby.` and the key, with each `/` as a `.`. The
-    /// document `post/42/body` broadcasts on `yrby.post.42.body`, so the app
-    /// can register `yrby.post.{post}.body` and authorize it with the post.
+    /// document `post/42/body` broadcasts on `yrby.post.42.body`.
     ///
     /// The name is no secret. What protects a document's changes is the
-    /// app's callback for the channel, which Laravel runs each time someone
-    /// subscribes.
+    /// document's route: a browser may join the channel only with a
+    /// signature that route gives it.
     ///
     /// Any other character that isn't a letter, a digit, `_` or `-` is written
     /// as `=` and its byte in hex, so two keys never share a channel.

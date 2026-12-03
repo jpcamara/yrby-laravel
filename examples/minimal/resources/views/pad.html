@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A shared pad</title>
+    <style>
+        body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+        #editor .tiptap { border: 1px solid #d6d3d1; border-radius: .5rem; padding: .75rem 1rem; min-height: 14rem; outline: none; }
+        /* Other people's carets, drawn by Tiptap's CollaborationCaret. */
+        .collaboration-carets__caret { border-left: 2px solid; margin-left: -1px; position: relative; }
+        .collaboration-carets__label { position: absolute; top: -1.3em; left: -2px; font-size: .7rem; padding: 0 .3rem; border-radius: .25rem; color: #fff; white-space: nowrap; user-select: none; }
+    </style>
+</head>
+<body>
+<h1>A shared pad</h1>
+<p>Open this page in two windows and type in either.</p>
+<div id="editor"></div>
+<script type="module" src="/build/pad.js"></script>
+</body>
+</html>

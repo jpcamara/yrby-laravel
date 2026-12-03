@@ -43,6 +43,7 @@ jobs:
           workspaces: |
             .
             examples/demo
+            examples/minimal
       - run: cargo fmt --check
       - run: cargo clippy --features sqlite --all-targets -- -D warnings
       - run: cargo clippy --features postgres --all-targets -- -D warnings
@@ -64,6 +65,9 @@ jobs:
           YRBY_TEST_DATABASE_URL: mariadb://root:yrby@127.0.0.1:3307/yrby_laravel_test
       - name: demo app
         working-directory: examples/demo
+        run: cargo fmt --check && cargo clippy -- -D warnings
+      - name: minimal app
+        working-directory: examples/minimal
         run: cargo fmt --check && cargo clippy -- -D warnings
 
   e2e:
@@ -99,7 +103,9 @@ jobs:
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: examples/demo
+          workspaces: |
+            examples/demo
+            examples/minimal
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -137,6 +143,9 @@ jobs:
       - name: browser e2e (SQLite)
         working-directory: js
         run: npm run e2e:browser
+      - name: browser e2e, minimal app
+        working-directory: js
+        run: npm run e2e:minimal
       - name: browser e2e (Postgres)
         working-directory: js
         run: npm run e2e:browser

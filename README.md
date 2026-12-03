@@ -443,8 +443,7 @@ let text = tiptap.to_text(&doc).unwrap_or_default();
 |---|---|---|
 | Tiptap | `ProseMirror::tiptap()` | The same HTML as the editor's own `getHTML()` |
 | Another ProseMirror editor | `ProseMirror::new()` | Core ProseMirror nodes and marks |
-| [Lexxy](https://github.com/basecamp/lexxy) | `Lexical::lexxy()` | The same HTML a `lexxy-editor` submits |
-| Another Lexical editor | `Lexical::new()` | Core Lexical nodes |
+| A Lexical editor | `Lexical::new()` | Core Lexical nodes. Your editor's own nodes need rules |
 
 - **`to_text` is the document as plain text**, one line per block, for a
   search index or a preview.
@@ -476,7 +475,7 @@ let tiptap = ProseMirror::tiptap().node("callout", Content::Blocks, |node| {
 ```
 
 The demo's `/posts/{post}/read` page is rendered this way. The renderers are
-the Rust crates behind `Y::Tiptap` and `Y::Lexxy` in yrby's Ruby gem,
+the Rust crates behind `Y::Tiptap` and `Y::Lexical` in yrby's Ruby gem,
 [`prosemirror-yjs-html`](https://crates.io/crates/prosemirror-yjs-html) and
 [`lexical-yjs-html`](https://crates.io/crates/lexical-yjs-html), whose
 READMEs cover rules in full.
@@ -543,7 +542,8 @@ The same things, said the Laravel way:
 | A signed grant in the page, checked by the channel's `authorized?` | No grant. `route.document(...)` checks the session and the policy on every change |
 | `post.collaborative_document(:body).edit { \|doc\| ... }` | `yrby.edit(&post, "body", \|doc\| ...)` |
 | `.y_doc`, `.load_state`, `.append(update)` | `yrby.y_doc_for`, `yrby.state_for`, `yrby.append` |
-| `Y::Tiptap.new(doc).to_html`, `Y::Lexxy.new(doc).to_html` | `ProseMirror::tiptap().to_html(&doc)`, `Lexical::lexxy().to_html(&doc)` |
+| `Y::Tiptap.new(doc).to_html`, `Y::Lexical.new(doc).to_html` | `ProseMirror::tiptap().to_html(&doc)`, `Lexical::new().to_html(&doc)` |
+| `Y::Lexxy.new(doc).to_html` | Not here yet: `Lexical::new()` renders core Lexical, without Lexxy's own nodes |
 | `Y::Decoder.text(state)` | `.to_text(&doc)` on either renderer |
 | `.key` | `Yrby::key_for(&post, "body")` |
 | `has_collaborative_document :body, channel: "..."` | Not here: write the route yourself (step 5) |

@@ -593,7 +593,7 @@ let html = ProseMirror::tiptap().to_html(&doc);
 
 The renderers are two crates from yrby, re-exported: `prosemirror-yjs-html`
 and `lexical-yjs-html`. They are the same code the Ruby gem's `Y::Tiptap`
-and `Y::Lexxy` run, so the HTML is the same in both.
+runs, so a Tiptap document's HTML is the same in both.
 
 - **An editor stores structure, not HTML.** Tiptap keeps each block as a
   `Y.XmlElement` named for its node type, with formatting as attributes on

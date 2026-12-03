@@ -2328,7 +2328,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "lexical-yjs-html"
 version = "0.2.1"
-source = "git+https://github.com/jpcamara/yrby?branch=feat%2Frust-editor-renderers#c0adc29e75ff640e374d00fe1f2bc721ddc7fa17"
+source = "git+https://github.com/jpcamara/yrby?branch=feat%2Frust-editor-renderers#bd1f6ae047e0365e51b5df0d3b10d3a65d8b1e6c"
 dependencies = [
  "serde_json",
  "yjs-html-core",
@@ -2744,7 +2744,7 @@ dependencies = [
 [[package]]
 name = "prosemirror-yjs-html"
 version = "0.2.1"
-source = "git+https://github.com/jpcamara/yrby?branch=feat%2Frust-editor-renderers#c0adc29e75ff640e374d00fe1f2bc721ddc7fa17"
+source = "git+https://github.com/jpcamara/yrby?branch=feat%2Frust-editor-renderers#bd1f6ae047e0365e51b5df0d3b10d3a65d8b1e6c"
 dependencies = [
  "serde_json",
  "yjs-html-core",
@@ -4367,7 +4367,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 [[package]]
 name = "yjs-html-core"
 version = "0.2.1"
-source = "git+https://github.com/jpcamara/yrby?branch=feat%2Frust-editor-renderers#c0adc29e75ff640e374d00fe1f2bc721ddc7fa17"
+source = "git+https://github.com/jpcamara/yrby?branch=feat%2Frust-editor-renderers#bd1f6ae047e0365e51b5df0d3b10d3a65d8b1e6c"
 dependencies = [
  "serde_json",
  "yrs",

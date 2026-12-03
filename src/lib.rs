@@ -103,9 +103,10 @@ pub use yrby_core::yrs;
 /// and no headless browser.
 ///
 /// [`ProseMirror::tiptap`] renders what a Tiptap editor wrote, with the same
-/// HTML the editor's own `getHTML()` gives. [`Lexical::lexxy`] does the same
-/// for a Lexxy editor. Both also read a document as plain text, one line per
-/// block, for a search index or a preview.
+/// HTML the editor's own `getHTML()` gives. [`Lexical::new`] renders core
+/// Lexical, and an editor's own nodes come in as rules. Both also read a
+/// document as plain text, one line per block, for a search index or a
+/// preview.
 ///
 /// ```ignore
 /// use yrby_laravel::ProseMirror;

@@ -1260,7 +1260,7 @@ async fn a_stored_document_reads_as_html_and_as_text(_app: Application) {
     );
 
     // A renderer for the other kind of editor says so instead of guessing.
-    assert_eq!(Lexical::lexxy().to_html_in(&doc, "default"), None);
+    assert_eq!(Lexical::new().to_html_in(&doc, "default"), None);
 }
 
 #[laravel::test(app = create)]

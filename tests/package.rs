@@ -2,7 +2,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use laravel::auth::{Authenticatable, RememberToken, policy};
 use laravel::broadcast;
-use laravel::container::{Inject, Registrar};
+use laravel::container::Registrar;
 use laravel::db::{self, col};
 use laravel::foundation::{ApplicationBuilder, ServiceProvider};
 use laravel::hash::PasswordHash;
@@ -108,12 +108,8 @@ impl PagePolicy {
     }
 }
 
-async fn sync_note(
-    note: Note,
-    yrby: Inject<Yrby>,
-    request: Request,
-) -> laravel::Result<Json<Value>> {
-    yrby.sync_for(&note, "body", &request).await
+async fn sync_note(note: Note, request: Request) -> laravel::Result<Json<Value>> {
+    note.document("body").sync(&request).await
 }
 
 /// A record's document, with the post bound from the route.
@@ -487,12 +483,11 @@ async fn open_refuses_a_key_too_long_for_a_channel_name(app: Application) {
 
 #[laravel::test(app = create)]
 async fn opening_a_records_document_binds_it_to_the_record(app: Application) {
-    let yrby = Yrby::new();
     let post = laravel::model::create!(Post { title: "Notes" })
         .await
         .unwrap();
     let route = format!("/api/posts/{}/body", post.id);
-    assert_eq!(yrby.document_for(&post, "body").await.unwrap(), None);
+    assert_eq!(post.document("body").row().await.unwrap(), None);
 
     let response = app
         .post(&route)
@@ -504,11 +499,7 @@ async fn opening_a_records_document_binds_it_to_the_record(app: Application) {
     // The key is the model's morph name, its id and the attribute.
     assert_eq!(opened["channel"], format!("yrby.post.{}.body", post.id));
 
-    let document = yrby
-        .document_for(&post, "body")
-        .await
-        .unwrap()
-        .expect("bound");
+    let document = post.document("body").row().await.unwrap().expect("bound");
     assert_eq!(document.key, format!("post/{}/body", post.id));
     assert_eq!(document.record_type.as_deref(), Some("post"));
     assert_eq!(document.record_id, Some(post.id));
@@ -521,16 +512,17 @@ async fn opening_a_records_document_binds_it_to_the_record(app: Application) {
         .body(json!({ "op": "message", "data": { "update": update, "id": 1 } }).to_string())
         .await
         .assert_ok();
-    let state = yrby
-        .state_for(&post, "body")
+    let state = post
+        .document("body")
+        .state()
         .await
         .unwrap()
         .expect("written");
     assert_eq!(text_of(&state), "for this post");
 
-    yrby.forget(&post, "body").await.unwrap();
-    assert_eq!(yrby.document_for(&post, "body").await.unwrap(), None);
-    assert_eq!(yrby.state_for(&post, "body").await.unwrap(), None);
+    post.document("body").forget().await.unwrap();
+    assert_eq!(post.document("body").row().await.unwrap(), None);
+    assert_eq!(post.document("body").state().await.unwrap(), None);
 }
 
 #[laravel::test(app = create)]
@@ -743,10 +735,9 @@ async fn one_models_document_is_encrypted_and_anothers_is_not(app: Application) 
     assert!(sealed[0].starts_with(ENCRYPTED) && !contains(&sealed[0], "swordfish"));
 
     // Both read back the same way: reading doesn't need to be told.
-    let yrby = Yrby::new();
     for state in [
-        yrby.state_for(&post, "body").await.unwrap().unwrap(),
-        yrby.state_for(&note, "body").await.unwrap().unwrap(),
+        post.document("body").state().await.unwrap().unwrap(),
+        note.document("body").state().await.unwrap().unwrap(),
     ] {
         assert_eq!(text_of(&state), "swordfish");
     }
@@ -910,7 +901,7 @@ async fn the_document_route_checks_who_is_asking_on_every_request(app: Applicati
     let changed = post(change).acting_as(&ada).await;
     changed.assert_ok();
     assert_eq!(changed.json(), json!([{ "ack": 1 }]));
-    let state = Yrby::new().state_for(&page, "body").await.unwrap();
+    let state = page.document("body").state().await.unwrap();
     assert_eq!(text_of(&state.expect("written")), "mine");
 
     // A page that doesn't exist is a 404, as with any bound route.
@@ -1023,7 +1014,6 @@ fn append_text(doc: &Doc, text: &str) {
 #[laravel::test(app = create)]
 async fn a_server_edit_is_stored_and_sent_to_every_open_editor(_app: Application) {
     let broadcasts = broadcast::fake();
-    let yrby = Yrby::new();
     let post = laravel::model::create!(Post { title: "Notes" })
         .await
         .unwrap();
@@ -1032,22 +1022,24 @@ async fn a_server_edit_is_stored_and_sent_to_every_open_editor(_app: Application
     let editor = Doc::new();
     let seen = editor.get_or_insert_text("body");
 
-    let update = yrby
-        .edit(&post, "body", |doc| append_text(doc, "Reviewed"))
+    let update = post
+        .document("body")
+        .edit(|doc| append_text(doc, "Reviewed"))
         .await
         .unwrap()
         .expect("a change");
     // The block sees what is stored, so a second edit builds on the first.
-    yrby.edit(&post, "body", |doc| {
-        assert_eq!(
-            doc.get_or_insert_text("body").get_string(&doc.transact()),
-            "Reviewed"
-        );
-        append_text(doc, " by ops.");
-    })
-    .await
-    .unwrap()
-    .expect("a change");
+    post.document("body")
+        .edit(|doc| {
+            assert_eq!(
+                doc.get_or_insert_text("body").get_string(&doc.transact()),
+                "Reviewed"
+            );
+            append_text(doc, " by ops.");
+        })
+        .await
+        .unwrap()
+        .expect("a change");
 
     // Each went out to everyone on the document's channel: no socket is
     // left out, because no browser made the change.
@@ -1069,14 +1061,14 @@ async fn a_server_edit_is_stored_and_sent_to_every_open_editor(_app: Application
 
     // And it is the record's document: stored, bound, and what a page
     // opening later loads.
-    let stored = yrby.y_doc_for(&post, "body").await.unwrap();
+    let stored = post.document("body").y_doc().await.unwrap();
     assert_eq!(
         stored
             .get_or_insert_text("body")
             .get_string(&stored.transact()),
         "Reviewed by ops."
     );
-    let document = yrby.document_for(&post, "body").await.unwrap();
+    let document = post.document("body").row().await.unwrap();
     assert_eq!(
         document.expect("bound").key,
         format!("post/{}/body", post.id)
@@ -1086,13 +1078,13 @@ async fn a_server_edit_is_stored_and_sent_to_every_open_editor(_app: Application
 #[laravel::test(app = create)]
 async fn a_server_edit_that_changes_nothing_stores_and_sends_nothing(_app: Application) {
     let broadcasts = broadcast::fake();
-    let yrby = Yrby::new();
     let post = laravel::model::create!(Post { title: "Notes" })
         .await
         .unwrap();
 
-    let update = yrby
-        .edit(&post, "body", |doc| {
+    let update = post
+        .document("body")
+        .edit(|doc| {
             doc.get_or_insert_text("body");
         })
         .await
@@ -1101,8 +1093,8 @@ async fn a_server_edit_that_changes_nothing_stores_and_sends_nothing(_app: Appli
     broadcasts.assert_nothing_broadcasted();
     assert_eq!(tail_rows().await, 0);
     // Reading a document nobody has written gives an empty one.
-    assert_eq!(yrby.state_for(&post, "body").await.unwrap(), None);
-    let empty = yrby.y_doc_for(&post, "body").await.unwrap();
+    assert_eq!(post.document("body").state().await.unwrap(), None);
+    let empty = post.document("body").y_doc().await.unwrap();
     assert_eq!(
         empty
             .get_or_insert_text("body")
@@ -1115,28 +1107,29 @@ async fn a_server_edit_that_changes_nothing_stores_and_sends_nothing(_app: Appli
 #[laravel::test(app = create)]
 async fn a_server_edit_made_in_several_steps_is_one_change(_app: Application) {
     let broadcasts = broadcast::fake();
-    let yrby = Yrby::new();
     let post = laravel::model::create!(Post { title: "Notes" })
         .await
         .unwrap();
-    yrby.edit(&post, "body", |doc| append_text(doc, "draft text"))
+    post.document("body")
+        .edit(|doc| append_text(doc, "draft text"))
         .await
         .unwrap();
 
-    yrby.edit(&post, "body", |doc| {
-        let body = doc.get_or_insert_text("body");
-        body.remove_range(&mut doc.transact_mut(), 0, 6);
-        append_text(doc, ", final");
-    })
-    .await
-    .unwrap()
-    .expect("a change");
+    post.document("body")
+        .edit(|doc| {
+            let body = doc.get_or_insert_text("body");
+            body.remove_range(&mut doc.transact_mut(), 0, 6);
+            append_text(doc, ", final");
+        })
+        .await
+        .unwrap()
+        .expect("a change");
 
     assert_eq!(
         broadcasts.broadcast_named(yrby_laravel::UPDATE_EVENT).len(),
         2
     );
-    let state = yrby.state_for(&post, "body").await.unwrap().unwrap();
+    let state = post.document("body").state().await.unwrap().unwrap();
     assert_eq!(text_of(&state), "text, final");
 }
 
@@ -1144,18 +1137,18 @@ async fn a_server_edit_made_in_several_steps_is_one_change(_app: Application) {
 #[laravel::test(app = create)]
 async fn a_server_edit_of_a_document_declared_encrypted_is_stored_encrypted(_app: Application) {
     let _broadcasts = broadcast::fake();
-    let yrby = Yrby::new();
     let note = laravel::model::create!(Note { title: "Private" })
         .await
         .unwrap();
-    yrby.edit(&note, "body", |doc| append_text(doc, "swordfish"))
+    note.document("body")
+        .edit(|doc| append_text(doc, "swordfish"))
         .await
         .unwrap();
 
     let stored = stored_values().await;
     assert_eq!(stored.len(), 1);
     assert!(stored[0].starts_with(ENCRYPTED) && !contains(&stored[0], "swordfish"));
-    let state = yrby.state_for(&note, "body").await.unwrap().unwrap();
+    let state = note.document("body").state().await.unwrap().unwrap();
     assert_eq!(text_of(&state), "swordfish");
 }
 
@@ -1163,65 +1156,64 @@ async fn a_server_edit_of_a_document_declared_encrypted_is_stored_encrypted(_app
 #[laravel::test(app = create)]
 async fn append_stores_a_change_without_telling_anyone(_app: Application) {
     let broadcasts = broadcast::fake();
-    let yrby = Yrby::new();
     let post = laravel::model::create!(Post { title: "Notes" })
         .await
         .unwrap();
     for update in updates(&["imported ", "text"]) {
-        yrby.append(&post, "body", &update).await.unwrap();
+        post.document("body").append(&update).await.unwrap();
     }
     broadcasts.assert_nothing_broadcasted();
-    let state = yrby.state_for(&post, "body").await.unwrap().unwrap();
+    let state = post.document("body").state().await.unwrap().unwrap();
     assert_eq!(text_of(&state), "imported text");
-    assert!(yrby.document_for(&post, "body").await.unwrap().is_some());
+    assert!(post.document("body").row().await.unwrap().is_some());
 }
 
 // As `Y::Tiptap.new(post.collaborative_document(:body).y_doc).to_html` does
 // in Rails.
 #[laravel::test(app = create)]
 async fn a_stored_document_reads_as_html_and_as_text(_app: Application) {
-    let yrby = Yrby::new();
     let post = laravel::model::create!(Post { title: "Notes" })
         .await
         .unwrap();
     let tiptap = ProseMirror::tiptap();
 
     // Nobody has written in it yet.
-    let empty = yrby.y_doc_for(&post, "body").await.unwrap();
+    let empty = post.document("body").y_doc().await.unwrap();
     assert_eq!(tiptap.to_html(&empty), None);
     assert_eq!(tiptap.to_text(&empty), None);
 
     // What a Tiptap editor stores: a heading, a paragraph with a bold run,
     // a task list, and a node of the app's own.
-    yrby.edit(&post, "body", |doc| {
-        let body = doc.get_or_insert_xml_fragment("default");
-        let mut txn = doc.transact_mut();
-        let heading = body.push_back(&mut txn, XmlElementPrelim::empty("heading"));
-        heading.insert_attribute(&mut txn, "level", 2);
-        heading.push_back(&mut txn, XmlTextPrelim::new("Plan"));
+    post.document("body")
+        .edit(|doc| {
+            let body = doc.get_or_insert_xml_fragment("default");
+            let mut txn = doc.transact_mut();
+            let heading = body.push_back(&mut txn, XmlElementPrelim::empty("heading"));
+            heading.insert_attribute(&mut txn, "level", 2);
+            heading.push_back(&mut txn, XmlTextPrelim::new("Plan"));
 
-        let paragraph = body.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
-        let text = paragraph.push_back(&mut txn, XmlTextPrelim::new(""));
-        text.insert(&mut txn, 0, "Ship it <soon> & ");
-        let bold = yrs::types::Attrs::from([("bold".into(), yrs::Any::Bool(true))]);
-        text.insert_with_attributes(&mut txn, 17, "safely", bold);
+            let paragraph = body.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            let text = paragraph.push_back(&mut txn, XmlTextPrelim::new(""));
+            text.insert(&mut txn, 0, "Ship it <soon> & ");
+            let bold = yrs::types::Attrs::from([("bold".into(), yrs::Any::Bool(true))]);
+            text.insert_with_attributes(&mut txn, 17, "safely", bold);
 
-        let list = body.push_back(&mut txn, XmlElementPrelim::empty("taskList"));
-        let item = list.push_back(&mut txn, XmlElementPrelim::empty("taskItem"));
-        item.insert_attribute(&mut txn, "checked", true);
-        let task = item.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
-        task.push_back(&mut txn, XmlTextPrelim::new("Write the tests"));
+            let list = body.push_back(&mut txn, XmlElementPrelim::empty("taskList"));
+            let item = list.push_back(&mut txn, XmlElementPrelim::empty("taskItem"));
+            item.insert_attribute(&mut txn, "checked", true);
+            let task = item.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            task.push_back(&mut txn, XmlTextPrelim::new("Write the tests"));
 
-        let callout = body.push_back(&mut txn, XmlElementPrelim::empty("callout"));
-        callout.insert_attribute(&mut txn, "kind", "warning");
-        let inside = callout.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
-        inside.push_back(&mut txn, XmlTextPrelim::new("Mind the gap"));
-    })
-    .await
-    .unwrap()
-    .expect("a change");
+            let callout = body.push_back(&mut txn, XmlElementPrelim::empty("callout"));
+            callout.insert_attribute(&mut txn, "kind", "warning");
+            let inside = callout.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            inside.push_back(&mut txn, XmlTextPrelim::new("Mind the gap"));
+        })
+        .await
+        .unwrap()
+        .expect("a change");
 
-    let doc = yrby.y_doc_for(&post, "body").await.unwrap();
+    let doc = post.document("body").y_doc().await.unwrap();
     let task = concat!(
         r#"<ul data-type="taskList"><li data-checked="true" data-type="taskItem">"#,
         r#"<label><input type="checkbox" checked="checked"><span></span></label>"#,
@@ -1261,22 +1253,22 @@ async fn a_stored_document_reads_as_html_and_as_text(_app: Application) {
 
 #[laravel::test(app = create)]
 async fn a_document_declared_encrypted_reads_the_same_way(_app: Application) {
-    let yrby = Yrby::new();
     let note = laravel::model::create!(Note { title: "Private" })
         .await
         .unwrap();
 
-    yrby.edit(&note, "body", |doc| {
-        let body = doc.get_or_insert_xml_fragment("default");
-        let mut txn = doc.transact_mut();
-        let paragraph = body.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
-        paragraph.push_back(&mut txn, XmlTextPrelim::new("For your eyes only"));
-    })
-    .await
-    .unwrap()
-    .expect("a change");
+    note.document("body")
+        .edit(|doc| {
+            let body = doc.get_or_insert_xml_fragment("default");
+            let mut txn = doc.transact_mut();
+            let paragraph = body.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            paragraph.push_back(&mut txn, XmlTextPrelim::new("For your eyes only"));
+        })
+        .await
+        .unwrap()
+        .expect("a change");
 
-    let doc = yrby.y_doc_for(&note, "body").await.unwrap();
+    let doc = note.document("body").y_doc().await.unwrap();
     assert_eq!(
         ProseMirror::tiptap().to_html(&doc).unwrap(),
         "<p>For your eyes only</p>"
@@ -1333,12 +1325,6 @@ async fn a_record_hands_out_its_documents(_app: Application) {
     let doc = body.y_doc().await.unwrap();
     assert_eq!(tiptap.to_html(&doc).as_deref(), Some("<p>Hello</p>"));
 
-    // It is the document the service reaches by the same record and name.
-    assert_eq!(
-        body.state().await.unwrap(),
-        Yrby::new().state_for(&post, "body").await.unwrap()
-    );
-
     // `append` saves without telling anyone.
     let notes = post.document("notes");
     for update in updates(&["imported ", "text"]) {
@@ -1376,7 +1362,6 @@ async fn a_model_that_lists_its_documents_has_only_those(_app: Application) {
     assert!(typo.y_doc().await.is_err());
     assert!(typo.append(&[0, 0]).await.is_err());
     assert!(typo.forget().await.is_err());
-    assert!(Yrby::new().edit(&note, "bdoy", |_| {}).await.is_err());
 
     // The declared one works, and is stored encrypted, as declared.
     note.document("body")

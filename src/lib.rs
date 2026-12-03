@@ -265,8 +265,10 @@ impl DocumentOptions {
 
 /// The service behind [`CollaborativeDocument`]: the store and the sync
 /// rules. Apps reach documents through [`Collaborative::document`] and
-/// [`document`], which use the one [`YrbyServiceProvider`] registered. Its
-/// own methods take the record and the name, and do the same things.
+/// [`document`], which use the one [`YrbyServiceProvider`] registered, so an
+/// app rarely names this type. To keep documents in a store of your own,
+/// register `Yrby::new().store(..)` as a singleton after the provider: a
+/// later registration replaces the provider's.
 #[derive(Clone, Default)]
 pub struct Yrby {
     store: Arc<DatabaseStore>,
@@ -290,36 +292,6 @@ impl Yrby {
     /// Its channel is then `yrby.post.42.body`.
     pub fn key_for<M: Model>(record: &M, name: &str) -> String {
         format!("{}/{}/{}", M::META.morph, M::META.key.get(record), name)
-    }
-
-    /// Handle one sync request for attribute `name` of `record`, and answer
-    /// it. Call it from a route of your own, after authorizing the request:
-    ///
-    /// ```ignore
-    /// user.authorize(PostPolicy::edit, &post).await?;
-    /// yrby.sync_for(&post, "body", &request).await
-    /// ```
-    ///
-    /// **This checks nothing about who is asking.** Whoever reaches it may
-    /// read and change the document, so the route decides, on every request.
-    ///
-    /// The document is keyed by [`key_for`](Self::key_for). When a page opens
-    /// it, this also records which record and attribute the document holds,
-    /// so [`document_for`](Self::document_for) and
-    /// [`state_for`](Self::state_for) can find it.
-    pub async fn sync_for<M: Collaborative>(
-        &self,
-        record: &M,
-        name: &str,
-        request: &Request,
-    ) -> laravel::Result<Json<Value>> {
-        self.sync_at(&record.document(name), request).await
-    }
-
-    /// [`sync_for`](Self::sync_for) for a document that belongs to no
-    /// record, under any `key`. The same warning applies: authorize first.
-    pub async fn sync(&self, key: &str, request: &Request) -> laravel::Result<Json<Value>> {
-        self.sync_at(&document(key), request).await
     }
 
     pub(crate) async fn sync_at(
@@ -440,35 +412,6 @@ impl Yrby {
         }
     }
 
-    /// Change attribute `name` of `record` from server code, the way a
-    /// browser does: `change` gets the current document, what it changed is
-    /// stored, and every open editor is sent the change. Returns the change
-    /// as a Yjs update, or `None` when `change` wrote nothing.
-    ///
-    /// ```ignore
-    /// use yrby_laravel::yrs::{Text, Transact};
-    ///
-    /// yrby.edit(&post, "body", |doc| {
-    ///     let text = doc.get_or_insert_text("body");
-    ///     let mut txn = doc.transact_mut();
-    ///     let end = text.len(&txn);
-    ///     text.insert(&mut txn, end, "Reviewed by ops.");
-    /// })
-    /// .await?;
-    /// ```
-    ///
-    /// Like [`sync_for`](Self::sync_for), this checks nothing about who is
-    /// asking. It is for code that already may: a job, a command, a handler
-    /// that has authorized its request.
-    pub async fn edit<M: Collaborative>(
-        &self,
-        record: &M,
-        name: &str,
-        change: impl FnOnce(&Doc),
-    ) -> laravel::Result<Option<Vec<u8>>> {
-        self.edit_at(&record.document(name), change).await
-    }
-
     pub(crate) async fn edit_at(
         &self,
         document: &CollaborativeDocument,
@@ -501,18 +444,6 @@ impl Yrby {
         Ok(Some(update))
     }
 
-    /// Store one change to attribute `name` of `record`, a Yjs update, and
-    /// return once it is saved. Nobody is told: open editors pick it up when
-    /// they next sync. [`edit`](Self::edit) stores a change and tells them.
-    pub async fn append<M: Collaborative>(
-        &self,
-        record: &M,
-        name: &str,
-        update: &[u8],
-    ) -> laravel::Result<()> {
-        self.append_at(&record.document(name), update).await
-    }
-
     pub(crate) async fn append_at(
         &self,
         document: &CollaborativeDocument,
@@ -522,18 +453,6 @@ impl Yrby {
         let store = self.writing(document.encrypt);
         self.bind(document, &store).await?;
         store.append(&document.key, update).await.map_err(plain)
-    }
-
-    /// Attribute `name` of `record` as a `yrs::Doc`, built from storage on
-    /// every call. It is empty if nothing has been written. Changing it
-    /// changes only this copy: use [`edit`](Self::edit) to change the
-    /// document.
-    pub async fn y_doc_for<M: Model<Key = i64>>(
-        &self,
-        record: &M,
-        name: &str,
-    ) -> laravel::Result<Doc> {
-        self.y_doc_at(&Self::key_for(record, name)).await
     }
 
     pub(crate) async fn y_doc_at(&self, key: &str) -> laravel::Result<Doc> {
@@ -565,35 +484,6 @@ impl Yrby {
                 .map_err(plain),
             None => self.store.find(&document.key).await.map_err(plain),
         }
-    }
-
-    /// The document that holds attribute `name` of `record`, if anyone has
-    /// opened it yet.
-    pub async fn document_for<M: Model<Key = i64>>(
-        &self,
-        record: &M,
-        name: &str,
-    ) -> laravel::Result<Option<Document>> {
-        self.store
-            .bound(M::META.morph, *M::META.key.get(record), name)
-            .await
-            .map_err(plain)
-    }
-
-    /// The contents of attribute `name` of `record`, as one Yjs update, or
-    /// `None` if nothing has been written. Apply it to a `yrs::Doc` to read it.
-    pub async fn state_for<M: Model<Key = i64>>(
-        &self,
-        record: &M,
-        name: &str,
-    ) -> laravel::Result<Option<Vec<u8>>> {
-        self.state_at(&Self::key_for(record, name)).await
-    }
-
-    /// Delete the document that holds attribute `name` of `record`, with
-    /// every change stored for it. Call it when the record is deleted.
-    pub async fn forget<M: Model<Key = i64>>(&self, record: &M, name: &str) -> laravel::Result<()> {
-        self.forget_at(&Self::key_for(record, name)).await
     }
 
     /// The private channel a document's changes go out on, without Pusher's

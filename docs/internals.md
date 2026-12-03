@@ -668,6 +668,8 @@ async fn yrby() -> laravel::Result<Inject<Yrby>> {
   fails where it's used and never creates a second document. Search does
   the same with its marks: a filter on an unmarked field is refused before
   the engine is asked.
-- **`Yrby`'s own methods remain** (`yrby.edit(&post, "body", ..)` and the
-  rest). They build the same handle and call the same code, for an app that
-  holds a `Yrby` with a store of its own.
+- **The handle is the only way in.** `Yrby` once had methods that took the
+  record and the name (`yrby.edit(&post, "body", ..)`). They ran the same
+  code, so they were removed before a first release. What `Yrby` keeps in
+  public is `new`, `store`, `key_for` and `channel`: enough to register one
+  with a store of your own, which every handle then uses.

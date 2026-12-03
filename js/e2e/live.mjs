@@ -138,12 +138,19 @@ await run("the live demo runs under a path of the site (sqlite, Reverb)", async 
   await typeInto(first, "Hello from one window.");
   await waitFor("the other window sees what the first types", async () => (await text(second)) === "Hello from one window.");
   await typeInto(second, " And back.");
-  const both = "Hello from one window. And back.";
+  let both = "Hello from one window. And back.";
   await waitFor("the first sees what the other types", async () => (await text(first)) === both);
   await waitFor("each shows the other's caret, with a name on it", async () =>
     (await first.locator("#editor .collaboration-carets__label").count()) === 1 &&
     (await second.locator("#editor .collaboration-carets__label").count()) === 1);
   await waitFor("and names who else is here", async () => (await first.textContent("#people")) !== "just you");
+  await first.click("#toolbar [data-command=highlight]");
+  await first.keyboard.type(" Marked.");
+  await waitFor("the toolbar formats what is typed next, and the other window gets it", async () =>
+    (await second.evaluate(() => window.yrby.editor.getHTML())).includes("<mark> Marked.</mark>"));
+  await first.click("#toolbar [data-command=highlight]");
+  both = await text(first);
+  await waitFor("and the same text", async () => (await text(second)) === both);
   await waitFor("everything is saved", async () => (await saved(first)()) && (await saved(second)()));
 
   const key = `live/${path.split("/").pop()}`;

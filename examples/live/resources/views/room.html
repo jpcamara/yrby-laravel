@@ -16,10 +16,24 @@
         a { color: var(--link); text-underline-offset: 2px; }
         .bar { display: flex; flex-wrap: wrap; gap: .25rem 1rem; justify-content: space-between; color: var(--muted); font-size: .8rem; }
         .bar strong { color: var(--text); font-weight: 500; }
-        yrby-document { display: block; margin: .75rem 0; }
+        .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; margin-top: .75rem; }
+        .toolbar[hidden] { display: none; }
+        .toolbar button { min-width: 2rem; padding: .2rem .5rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--field); color: var(--muted); font: inherit; font-size: .85rem; cursor: pointer; }
+        .toolbar button:hover { border-color: var(--focus); color: var(--text); }
+        .toolbar button[aria-pressed=true] { border-color: var(--link); color: var(--link); }
+        .toolbar button:disabled { opacity: .4; cursor: default; }
+        .toolbar i { width: 1px; align-self: stretch; margin: 0 .2rem; background: var(--line); }
+        yrby-document { display: block; margin: .5rem 0 .75rem; }
         #editor .tiptap { border: 1px solid var(--line); border-radius: .5rem; padding: .75rem 1rem; min-height: 11rem; outline: none; background: var(--field); }
         #editor .tiptap:focus { border-color: var(--focus); }
         #editor .tiptap p { margin: 0 0 .6rem; }
+        #editor .tiptap p.is-editor-empty:first-child::before { content: attr(data-placeholder); float: left; height: 0; color: var(--faint); pointer-events: none; }
+        #editor .tiptap blockquote { margin: .6rem 0; padding-left: .8rem; border-left: 3px solid var(--line); color: var(--muted); }
+        #editor .tiptap mark { padding: 0 .15em; border-radius: .2rem; background: #fde68a; }
+        #editor .tiptap ul[data-type=taskList] { list-style: none; padding-left: .1rem; }
+        #editor .tiptap ul[data-type=taskList] li { display: flex; gap: .5rem; }
+        #editor .tiptap ul[data-type=taskList] li > div { flex: 1; }
+        #editor .tiptap ul[data-type=taskList] li[data-checked=true] > div { color: var(--faint); text-decoration: line-through; }
         /* Other people's carets, drawn by Tiptap's CollaborationCaret. */
         .collaboration-carets__caret { border-left: 2px solid; margin-left: -1px; position: relative; }
         .collaboration-carets__label { position: absolute; top: -1.3em; left: -2px; font-size: .7rem; padding: 0 .3rem; border-radius: .25rem; color: #fff; white-space: nowrap; user-select: none; }
@@ -32,6 +46,28 @@
 <div class="bar">
     <span>You are <strong id="me">…</strong> · <span id="status">connecting</span> · here now: <span id="people">just you</span></span>
     <a id="share" href="{{ path }}" target="_blank" rel="noopener">Open this room in another window ↗</a>
+</div>
+{# Each button names a command in room.js, which shows the bar once the document has synced. #}
+<div id="toolbar" class="toolbar" role="toolbar" aria-label="Formatting" hidden>
+    <button type="button" data-command="bold" title="Bold"><strong>B</strong></button>
+    <button type="button" data-command="italic" title="Italic"><em>I</em></button>
+    <button type="button" data-command="underline" title="Underline"><u>U</u></button>
+    <button type="button" data-command="strike" title="Strikethrough"><s>S</s></button>
+    <button type="button" data-command="highlight" title="Highlight"><mark>H</mark></button>
+    <button type="button" data-command="code" title="Inline code">&lt;&gt;</button>
+    <button type="button" data-command="link" title="Link">Link</button>
+    <i></i>
+    <button type="button" data-command="heading" data-level="1" title="Heading 1">H1</button>
+    <button type="button" data-command="heading" data-level="2" title="Heading 2">H2</button>
+    <button type="button" data-command="bulletList" title="Bullet list">•≡</button>
+    <button type="button" data-command="orderedList" title="Numbered list">1≡</button>
+    <button type="button" data-command="taskList" title="Task list">☑≡</button>
+    <button type="button" data-command="blockquote" title="Quote">"</button>
+    <button type="button" data-command="codeBlock" title="Code block">{ }</button>
+    <button type="button" data-command="horizontalRule" title="Divider">—</button>
+    <i></i>
+    <button type="button" data-command="undo" title="Undo">Undo</button>
+    <button type="button" data-command="redo" title="Redo">Redo</button>
 </div>
 {{ yrby_document(body, id="editor") }}
 <p class="how">A room is one line on the server:</p>

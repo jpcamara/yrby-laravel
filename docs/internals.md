@@ -20,16 +20,12 @@ impl ServiceProvider for YrbyServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(async |app| {
             let config = app.config().section::<YrbyConfig>();
-            Ok(Yrby::new().store(
-                DatabaseStore::default()
-                    .compact_every(config.compact_every)
-                    .encrypt(config.encrypt),
-            ))
+            Ok(Yrby::new().store(DatabaseStore::default().compact_every(config.compact_every)))
         });
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
     }
-    // config() reads YRBY_COMPACT_EVERY and YRBY_ENCRYPT.
+    // config() reads YRBY_COMPACT_EVERY.
 }
 ```
 
@@ -319,8 +315,8 @@ db::table(UPDATES)
 On MySQL and MariaDB the migration widens the binary columns, because the
 schema builder's `binary` is a 64 KB `blob` there.
 
-When a document is encrypted (its model declares it, or `YRBY_ENCRYPT=true`
-covers every document; see section 9), the store encrypts each update and
+When a document is encrypted (its model declares it, or a keyed document's
+handle says `.encrypted()`; see section 9), the store encrypts each update and
 snapshot before writing it and decrypts on the way back, inside the same blocking tasks as
 the merges. It uses `laravel::crypt`, which only handles strings, so the
 bytes go in as base64 after the document's key, and the result is stored
@@ -429,7 +425,7 @@ configuration and never sees your types:
 
 ```rust
 // src/lib.rs
-pub fn key_for<M: Model>(record: &M, name: &str) -> String {
+pub(crate) fn key_for<M: Model>(record: &M, name: &str) -> String {
     // M::META.morph is the name Laravel stores for this model in a
     // polymorphic type column: "post" for Post, or #[model(morph = "..")].
     format!("{}/{}/{}", M::META.morph, M::META.key.get(record), name)
@@ -539,8 +535,12 @@ fn writing(&self, encrypt: bool) -> Arc<DatabaseStore> {
 - **Only writing needs the declaration.** An encrypted value starts with a
   marker (section 5), so reading works the same for every document, and
   reading never asks whether a document was declared encrypted.
-- **`YRBY_ENCRYPT=true` is the store's own default,** so it encrypts every
-  document, declared or not. The Rails gem has no such switch.
+- **There is no setting that encrypts everything.** `YRBY_ENCRYPT` once
+  did; it was removed once encryption could be declared per document, which
+  is what the Rails gem does. A document with a key of its own has no model,
+  so its handle takes `.encrypted()`, as Rails has `Y::EncryptedDocument`.
+  An app that does want every document encrypted registers a `Yrby` whose
+  store has `.encrypt(true)`.
 - **The clone is two fields,** the compaction threshold and the flag. The
   store holds no connection; it uses Laravel's.
 
@@ -658,7 +658,7 @@ async fn yrby() -> laravel::Result<Inject<Yrby>> {
 - **Each call asks Laravel's container for the service** the provider
   registered, with `laravel::resolve`. That works in a request, a job, a
   command and a test, so the handle works in all of them, and it uses the
-  app's settings (`YRBY_COMPACT_EVERY`, `YRBY_ENCRYPT`).
+  app's setting (`YRBY_COMPACT_EVERY`).
 - **`yrby_laravel::document(key)` is the same type** with no record behind
   it. Everything else is shared, so a keyed document can be edited, read
   and rendered like a record's.
@@ -670,6 +670,8 @@ async fn yrby() -> laravel::Result<Inject<Yrby>> {
   the engine is asked.
 - **The handle is the only way in.** `Yrby` once had methods that took the
   record and the name (`yrby.edit(&post, "body", ..)`). They ran the same
-  code, so they were removed before a first release. What `Yrby` keeps in
-  public is `new`, `store`, `key_for` and `channel`: enough to register one
-  with a store of your own, which every handle then uses.
+  code, so they were removed before a first release, and so were
+  `Yrby::key_for` and `Yrby::channel`, which the handle's `key()` and
+  `channel()` answer. What `Yrby` keeps in public is `new` and `store`:
+  enough to register one with a store of your own after the provider, which
+  every handle then uses.

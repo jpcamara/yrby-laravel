@@ -526,7 +526,6 @@ READMEs cover rules in full.
 | Setting | Where | Default | What it does |
 |---|---|---|---|
 | `DocumentOptions::encrypted()` | the model | off | Encrypt one attribute's document at rest. See below. |
-| `YRBY_ENCRYPT` | `.env` | `false` | Encrypt every document at rest, declared or not. |
 | `YRBY_COMPACT_EVERY` | `.env` | `64` | How many changes a document collects before they're merged into its snapshot. |
 | `onRefused` | `openDocument` | none | Called with the HTTP status when the app refuses a request for the document. |
 | `headers` | `openDocument` | none | Extra headers on the requests to the document's route. |
@@ -553,12 +552,18 @@ Every update and snapshot yrby writes for a post's body is then encrypted
 with Laravel's own encrypter, whether it came from a browser or from
 `edit`. That means your `APP_KEY` and `APP_CIPHER`, and after a key
 rotation, the old keys in `APP_PREVIOUS_KEYS` still read what they wrote.
-Other attributes and other models stay plain. `YRBY_ENCRYPT=true` encrypts
-every document instead, declared or not.
+Other attributes and other models stay plain.
+
+A document with a key of its own has no model to declare it on, so say it
+where the document is written, in its route and in any job that edits it:
+
+```rust
+yrby_laravel::document("pad").encrypted().sync(&request).await
+```
 
 - **Turning it on or off is safe.** An encrypted value is marked as such, so
   existing documents stay readable either way. A document's next compaction
-  rewrites its snapshot under the current setting and key.
+  rewrites its snapshot under the current declaration and key.
 - **A value is tied to its document.** A row copied onto another document
   fails to decrypt.
 - **The state vector stays plain.** It holds client ids and counters, no
@@ -655,7 +660,8 @@ Her next keystroke is refused and her page says so.
   refuses and someone it allows, for opening, changing and joining the
   channel; that the channel signature is the one Reverb expects; server
   edits; reading a document as HTML and as text; one model encrypted beside
-  one that isn't; compaction; and the storage rules.
+  one that isn't, and a keyed document encrypted; compaction; and the
+  storage rules.
 - **Both end-to-end tests** run in CI on SQLite and Postgres, using the built binary's
   `migrate`, `db:seed` and `reverb:start` commands (not the `laravel` CLI).
   The Node test also runs on MySQL and MariaDB.
@@ -710,7 +716,6 @@ npm run e2e                    # Node clients against examples/demo, on SQLite
 npm run e2e:browser            # real browser pages (npx playwright install chromium)
 E2E_DB=postgres npm run e2e    # either one on Postgres at PG_URL
 E2E_DB=mysql npm run e2e       # or on MySQL at MYSQL_URL (E2E_DB=mariadb for MariaDB)
-ENCRYPT=1 npm run e2e          # with documents encrypted at rest
 LATENCY=1 npm run e2e          # also time keystrokes between two clients
 ```
 

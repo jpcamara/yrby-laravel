@@ -172,9 +172,6 @@ pub struct YrbyConfig {
     /// its snapshot.
     #[env("YRBY_COMPACT_EVERY", default = 64)]
     pub compact_every: i64,
-    /// Encrypt documents at rest with Laravel's encrypter (`APP_KEY`).
-    #[env("YRBY_ENCRYPT", default = false)]
-    pub encrypt: bool,
 }
 
 /// Adds yrby's migration and the [`Yrby`] service. It adds no routes: a
@@ -189,11 +186,7 @@ impl ServiceProvider for YrbyServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(async |app| {
             let config = app.config().section::<YrbyConfig>();
-            Ok(Yrby::new().store(
-                DatabaseStore::default()
-                    .compact_every(config.compact_every)
-                    .encrypt(config.encrypt),
-            ))
+            Ok(Yrby::new().store(DatabaseStore::default().compact_every(config.compact_every)))
         });
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
@@ -290,7 +283,7 @@ impl Yrby {
     /// The key of the document that holds attribute `name` of `record`: the
     /// model's morph name, its id and the attribute, such as `post/42/body`.
     /// Its channel is then `yrby.post.42.body`.
-    pub fn key_for<M: Model>(record: &M, name: &str) -> String {
+    pub(crate) fn key_for<M: Model>(record: &M, name: &str) -> String {
         format!("{}/{}/{}", M::META.morph, M::META.key.get(record), name)
     }
 
@@ -401,9 +394,9 @@ impl Yrby {
         }
     }
 
-    /// The store to write a document through. A document its model declares
-    /// encrypted is written encrypted, whatever YRBY_ENCRYPT says. Reading
-    /// never needs to know: an encrypted value says so itself.
+    /// The store to write a document through: an encrypting one for a
+    /// document that is declared encrypted. Reading never needs to know: an
+    /// encrypted value says so itself.
     fn writing(&self, encrypt: bool) -> Arc<DatabaseStore> {
         if encrypt {
             Arc::new(self.store.as_ref().clone().encrypt(true))
@@ -496,7 +489,7 @@ impl Yrby {
     ///
     /// Any other character that isn't a letter, a digit, `_` or `-` is written
     /// as `=` and its byte in hex, so two keys never share a channel.
-    pub fn channel(key: &str) -> String {
+    pub(crate) fn channel(key: &str) -> String {
         let mut name = String::from("yrby.");
         for byte in key.bytes() {
             match byte {

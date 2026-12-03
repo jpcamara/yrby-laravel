@@ -30,7 +30,8 @@ pub struct CollaborativeDocument {
     pub(crate) key: String,
     /// The record and attribute it holds, when it belongs to a record.
     pub(crate) binding: Option<Binding>,
-    /// Whether its model declares it encrypted.
+    /// Whether it is written encrypted: its model declares it, or
+    /// [`encrypted`](Self::encrypted) said so.
     pub(crate) encrypt: bool,
     /// Why the name is wrong, when the model lists its documents and this
     /// isn't one of them.
@@ -94,6 +95,23 @@ impl CollaborativeDocument {
             Some(message) => Err(laravel::Error::msg(message.clone())),
             None => Ok(()),
         }
+    }
+
+    /// Store this document encrypted at rest, for a document with a key of
+    /// its own, as `Y::EncryptedDocument` is in yrby's Rails gem:
+    ///
+    /// ```ignore
+    /// yrby_laravel::document("pad").encrypted().sync(&request).await
+    /// ```
+    ///
+    /// Say it wherever the document is written, the route and any job that
+    /// edits it. Reading needs no telling. A record's document is declared
+    /// encrypted on its model instead
+    /// ([`DocumentOptions::encrypted`](crate::DocumentOptions::encrypted)),
+    /// so every caller agrees.
+    pub fn encrypted(mut self) -> Self {
+        self.encrypt = true;
+        self
     }
 
     /// What the document is stored and synced under, such as `post/42/body`.

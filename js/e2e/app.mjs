@@ -46,8 +46,6 @@ const env = {
   LOG_CHANNEL: "stderr",
   BCRYPT_ROUNDS: "4",
   YRBY_COMPACT_EVERY: String(COMPACT_EVERY),
-  // ENCRYPT=1 runs the app with documents encrypted at rest.
-  YRBY_ENCRYPT: process.env.ENCRYPT ? "true" : "false",
   DB_CONNECTION: BACKEND,
   DATABASE_URL,
   CACHE_STORE: "memory",

@@ -36,6 +36,7 @@ impl ServiceProvider for Routes {
     fn register(&self, app: &mut Registrar) {
         app.routing().api(|route| {
             route.post("/sync", sync_named);
+            route.post("/sealed", sync_sealed);
             route.post("/posts/{post}/body", sync_post);
             route.post("/notes/{note}/body", sync_note);
         });
@@ -55,6 +56,12 @@ async fn sync_named(request: Request) -> laravel::Result<Json<Value>> {
     }
     let key = request.header("x-document").or_abort(400)?.to_string();
     yrby_laravel::document(key).sync(&request).await
+}
+
+/// A document with a key of its own, stored encrypted.
+async fn sync_sealed(request: Request) -> laravel::Result<Json<Value>> {
+    let key = request.header("x-document").or_abort(400)?.to_string();
+    yrby_laravel::document(key).encrypted().sync(&request).await
 }
 
 #[model]
@@ -128,7 +135,12 @@ async fn open(app: &Application, key: &str) -> TestResponse {
 
 /// Send one yrby message to the document `key`.
 async fn message(app: &Application, key: &str, data: Value) -> TestResponse {
-    app.post("/api/sync")
+    message_to(app, "/api/sync", key, data).await
+}
+
+/// Send one yrby message to the document `key`, through the route at `uri`.
+async fn message_to(app: &Application, uri: &str, key: &str, data: Value) -> TestResponse {
+    app.post(uri)
         .header("content-type", "application/json")
         .header("x-document", key)
         .header("x-socket-id", "123.456")
@@ -207,10 +219,14 @@ async fn send(app: &Application, update: &str, id: i64) {
 /// The document's text, as a joining client loads it: every reply to its
 /// SyncStep1 applied, the last being the SyncStep2.
 async fn loaded(app: &Application) -> String {
+    loaded_from(app, "/api/sync").await
+}
+
+async fn loaded_from(app: &Application, uri: &str) -> String {
     let step1 = frame(Message::Sync(
         SyncMessage::SyncStep1(StateVector::default()),
     ));
-    let replies: Value = message(app, "posts/1/body", json!({ "update": step1 }))
+    let replies: Value = message_to(app, uri, "posts/1/body", json!({ "update": step1 }))
         .await
         .json();
     let replies = replies.as_array().expect("replies");
@@ -464,15 +480,13 @@ async fn a_document_larger_than_64_kb_is_stored_and_compacted(app: Application) 
 
 #[test]
 fn a_channel_is_named_after_its_documents_key() {
-    assert_eq!(Yrby::channel("posts/42/body"), "yrby.posts.42.body");
+    let channel = |key: &str| yrby_laravel::document(key).channel();
+    assert_eq!(channel("posts/42/body"), "yrby.posts.42.body");
     // Anything else is escaped, so two keys never share a channel.
-    assert_eq!(Yrby::channel("a.b"), "yrby.a=2Eb");
-    assert_ne!(Yrby::channel("a.b"), Yrby::channel("a/b"));
-    assert_eq!(
-        Yrby::channel("Admin::Post/7/body"),
-        "yrby.Admin=3A=3APost.7.body"
-    );
-    assert_eq!(Yrby::channel("x=y"), "yrby.x=3Dy");
+    assert_eq!(channel("a.b"), "yrby.a=2Eb");
+    assert_ne!(channel("a.b"), channel("a/b"));
+    assert_eq!(channel("Admin::Post/7/body"), "yrby.Admin=3A=3APost.7.body");
+    assert_eq!(channel("x=y"), "yrby.x=3Dy");
 }
 
 #[laravel::test(app = create)]
@@ -669,19 +683,18 @@ async fn document_id(key: &str) -> i64 {
         .unwrap()
 }
 
-fn create_encrypting() -> Application {
-    configure()
-        .with_envs([("YRBY_ENCRYPT", "true"), ("YRBY_COMPACT_EVERY", "4")])
-        .create()
-}
-
-#[laravel::test(app = create_encrypting)]
-async fn documents_are_encrypted_at_rest(app: Application) {
+// A document with a key of its own, written through a route that says
+// `.encrypted()`.
+#[laravel::test(app = create_compacting)]
+async fn a_document_is_encrypted_at_rest_when_its_route_says_so(app: Application) {
     for (id, update) in edits(&["launch ", "codes: ", "swordfish", " and ", "more"])
         .iter()
         .enumerate()
     {
-        send(&app, update, id as i64).await;
+        let data = json!({ "update": update, "id": id as i64 });
+        message_to(&app, "/api/sealed", "posts/1/body", data)
+            .await
+            .assert_ok();
     }
     // Four changes compacted into the snapshot; the fifth is the tail.
     let stored = stored_values().await;
@@ -695,10 +708,61 @@ async fn documents_are_encrypted_at_rest(app: Application) {
     }
     // Sync still works: the handshake reads the plain state vector, then
     // decrypts what the client is missing.
-    assert_eq!(loaded(&app).await, "launch codes: swordfish and more");
+    assert_eq!(
+        loaded_from(&app, "/api/sealed").await,
+        "launch codes: swordfish and more"
+    );
+    // Server code reads it without being told it is encrypted, and writes
+    // it encrypted when it says so.
+    let pad = yrby_laravel::document("posts/1/body");
+    assert_eq!(
+        text_of(&pad.state().await.unwrap().unwrap()),
+        "launch codes: swordfish and more"
+    );
+    let _broadcasts = broadcast::fake();
+    pad.encrypted()
+        .edit(|doc| append_text(doc, ", sealed"))
+        .await
+        .unwrap();
+    assert!(
+        stored_values()
+            .await
+            .iter()
+            .all(|value| value.starts_with(ENCRYPTED) && !contains(value, "sealed"))
+    );
 }
 
-// Encryption is declared per model and attribute, with YRBY_ENCRYPT off.
+/// The app registers a `Yrby` of its own after the provider's.
+struct OwnStore;
+
+impl ServiceProvider for OwnStore {
+    fn register(&self, app: &mut Registrar) {
+        app.singleton(async |_| Ok(Yrby::new().store(DatabaseStore::default().encrypt(true))));
+    }
+}
+
+fn create_with_a_store_of_its_own() -> Application {
+    configure()
+        .with_providers(|providers| {
+            providers.add(OwnStore);
+        })
+        .create()
+}
+
+// What every document handle uses is the service in the container, so an
+// app can replace it. Here its store encrypts every document.
+#[laravel::test(app = create_with_a_store_of_its_own)]
+async fn an_app_can_register_a_store_of_its_own(app: Application) {
+    let (_, update) = typed("swordfish");
+    message(&app, "pad", json!({ "update": update, "id": 1 }))
+        .await
+        .assert_ok();
+    let stored = stored_values().await;
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].starts_with(ENCRYPTED) && !contains(&stored[0], "swordfish"));
+}
+
+// A record's document is declared encrypted on its model, per attribute.
 #[laravel::test(app = create)]
 async fn one_models_document_is_encrypted_and_anothers_is_not(app: Application) {
     let post = laravel::model::create!(Post { title: "Public" })

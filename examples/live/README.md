@@ -105,7 +105,7 @@ unpacking this app. Two things here exist for that page:
   site's other pages use, so samples look the same across the site.
 - **`public/build/room.js`** binds the editor to the page's
   `<yrby-document>`. It fills in `#me`, `#status` and `#people` if the page
-  has them. If the page has a `#toolbar`, each `button[data-command]` in it
+  has them. If the page has an `#editor-toolbar`, each `button[data-command]` in it
   runs that formatting command (`bold`, `taskList`, `undo` and so on), and
   the bar is shown once the document has synced.
 

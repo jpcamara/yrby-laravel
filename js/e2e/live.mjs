@@ -144,11 +144,14 @@ await run("the live demo runs under a path of the site (sqlite, Reverb)", async 
     (await first.locator("#editor .collaboration-carets__label").count()) === 1 &&
     (await second.locator("#editor .collaboration-carets__label").count()) === 1);
   await waitFor("and names who else is here", async () => (await first.textContent("#people")) !== "just you");
-  await first.click("#toolbar [data-command=highlight]");
+  // No label is cut off: a button is as wide as what it says.
+  check("the toolbar's buttons fit their labels", await first.$$eval("#editor-toolbar button", (buttons) =>
+    buttons.every((button) => button.scrollWidth <= button.clientWidth + 1)));
+  await first.click("#editor-toolbar [data-command=highlight]");
   await first.keyboard.type(" Marked.");
   await waitFor("the toolbar formats what is typed next, and the other window gets it", async () =>
     (await second.evaluate(() => window.yrby.editor.getHTML())).includes("<mark> Marked.</mark>"));
-  await first.click("#toolbar [data-command=highlight]");
+  await first.click("#editor-toolbar [data-command=highlight]");
   both = await text(first);
   await waitFor("and the same text", async () => (await text(second)) === both);
   await waitFor("everything is saved", async () => (await saved(first)()) && (await saved(second)()));

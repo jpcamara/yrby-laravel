@@ -12,7 +12,7 @@ import "yrby-laravel/element";
 const status = document.querySelector("#status");
 const people = document.querySelector("#people");
 // The page's formatting buttons, if it has any: each names a command below.
-const toolbar = document.querySelector("#toolbar");
+const toolbar = document.querySelector("#editor-toolbar");
 
 // Nobody signs in, so each window makes up a name for its caret.
 const names = ["Ada", "Grace", "Linus", "Margaret", "Alan", "Barbara", "Edsger", "Hedy"];

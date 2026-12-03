@@ -44,6 +44,7 @@ jobs:
             .
             examples/demo
             examples/minimal
+            examples/live
       - run: cargo fmt --check
       - run: cargo clippy --features sqlite --all-targets -- -D warnings
       - run: cargo clippy --features postgres --all-targets -- -D warnings
@@ -68,6 +69,9 @@ jobs:
         run: cargo fmt --check && cargo clippy -- -D warnings
       - name: minimal app
         working-directory: examples/minimal
+        run: cargo fmt --check && cargo clippy -- -D warnings
+      - name: live demo app
+        working-directory: examples/live
         run: cargo fmt --check && cargo clippy -- -D warnings
 
   e2e:
@@ -106,6 +110,7 @@ jobs:
           workspaces: |
             examples/demo
             examples/minimal
+            examples/live
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -139,6 +144,9 @@ jobs:
       - name: browser e2e, minimal app
         working-directory: js
         run: npm run e2e:minimal
+      - name: browser e2e, live demo app behind a proxy
+        working-directory: js
+        run: npm run e2e:live
       - name: browser e2e (Postgres)
         working-directory: js
         run: npm run e2e:browser

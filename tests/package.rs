@@ -1082,6 +1082,38 @@ async fn the_models_route_serves_only_the_documents_it_lists(app: Application) {
     assert!(stored[0].starts_with(ENCRYPTED) && !contains(&stored[0], "swordfish"));
 }
 
+fn create_behind_a_proxy() -> Application {
+    configure()
+        .with_envs([
+            ("BROADCAST_CONNECTION", "reverb"),
+            ("REVERB_APP_ID", "app"),
+            ("REVERB_APP_KEY", "key"),
+            ("REVERB_APP_SECRET", "secret"),
+            // Where the app publishes, and where browsers connect.
+            ("REVERB_HOST", "127.0.0.1"),
+            ("REVERB_PORT", "4711"),
+            ("YRBY_REVERB_URL", "https://example.com/live/reverb/"),
+        ])
+        .create()
+}
+
+// Behind a proxy the app and the browser reach Reverb at different
+// addresses, and the browser's may be under a path.
+#[laravel::test(app = create_behind_a_proxy)]
+async fn browsers_can_be_told_another_address_for_reverb(app: Application) {
+    let opened: Value = open(&app, "pad").await.json();
+    assert_eq!(
+        opened["reverb"],
+        json!({
+            "key": "key",
+            "host": "example.com",
+            "port": 443,
+            "scheme": "https",
+            "path": "/live/reverb",
+        })
+    );
+}
+
 // `route.document(uri, name, ability)` is the whole route.
 #[laravel::test(app = create)]
 async fn the_document_route_checks_who_is_asking_on_every_request(app: Application) {

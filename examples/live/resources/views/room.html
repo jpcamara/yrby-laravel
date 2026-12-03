@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>yrby-laravel, live</title>
+    <style>
+        :root { color-scheme: dark; }
+        body { margin: 0; padding: 1rem; background: #09090b; color: #e4e4e7; font: 15px/1.6 system-ui, sans-serif; }
+        a { color: #fb7185; text-underline-offset: 2px; }
+        .bar { display: flex; flex-wrap: wrap; gap: .25rem 1rem; justify-content: space-between; color: #a1a1aa; font-size: .8rem; }
+        .bar strong { color: #e4e4e7; font-weight: 500; }
+        yrby-document { display: block; margin: .75rem 0; }
+        #editor .tiptap { border: 1px solid #27272a; border-radius: .5rem; padding: .75rem 1rem; min-height: 11rem; outline: none; background: #18181b; }
+        #editor .tiptap:focus { border-color: #52525b; }
+        #editor .tiptap p { margin: 0 0 .6rem; }
+        /* Other people's carets, drawn by Tiptap's CollaborationCaret. */
+        .collaboration-carets__caret { border-left: 2px solid; margin-left: -1px; position: relative; }
+        .collaboration-carets__label { position: absolute; top: -1.3em; left: -2px; font-size: .7rem; padding: 0 .3rem; border-radius: .25rem; color: #fff; white-space: nowrap; user-select: none; }
+        footer { color: #71717a; font-size: .75rem; }
+    </style>
+</head>
+<body>
+<div class="bar">
+    <span>You are <strong id="me">…</strong> · <span id="status">connecting</span> · here now: <span id="people">just you</span></span>
+    <a id="share" href="{{ path }}" target="_blank" rel="noopener">Open this room in another window ↗</a>
+</div>
+{{ yrby_document(body, id="editor") }}
+<footer>
+    This frame is a Laravel Rust app running yrby-laravel. Changes are saved in its database, then sent to the room through Reverb.
+    A room is deleted after a day without changes. <a href="{{ base }}/" target="_top">New room</a>
+</footer>
+<script type="module" src="{{ base }}/build/room.js"></script>
+</body>
+</html>

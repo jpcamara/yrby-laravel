@@ -57,6 +57,8 @@ export interface ReverbConnection {
   host: string;
   port: number;
   scheme: string;
+  /** A path the server is under, such as `/reverb`, when it sits behind a proxy. */
+  path?: string;
 }
 
 /**
@@ -136,6 +138,7 @@ class Connection {
       wsHost: reverb.host,
       wsPort: reverb.port,
       wssPort: reverb.port,
+      wsPath: reverb.path,
       forceTLS: reverb.scheme === "https",
       enabledTransports: ["ws", "wss"],
       Pusher,

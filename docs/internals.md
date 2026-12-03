@@ -382,6 +382,13 @@ for (index, data) in parts.iter().enumerate() {
 }
 ```
 
+- **The browser's address can differ from the app's.** The app publishes to
+  Reverb at `REVERB_HOST`, which must be a bare origin. Behind a proxy the
+  browser reaches Reverb somewhere else, perhaps under a path, so
+  `YRBY_REVERB_URL` names that address for `open` to report, and the
+  browser package passes its path to Pusher as `wsPath`. `examples/live`
+  runs this way.
+
 ## 7. A joining client is served from stored rows
 
 When a client opens a document, the store answers the sync handshake from

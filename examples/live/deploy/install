@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Sets the app up in the directory this script is in, after a release has
+# been unpacked there. Run it on every deploy:
+#
+#   ./install https://example.com /laravel/live /laravel/reverb 4710 4711
+#
+# The arguments are the site's origin, the path the proxy serves the app
+# under, the path it serves Reverb under, and the local ports the app and
+# Reverb listen on. It writes .env from them, keeps the secrets it made the
+# first time, and migrates.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+origin=${1:?the site origin, such as https://example.com}
+prefix=${2:?the path the app is served under, such as /laravel/live}
+reverb=${3:?the path Reverb is served under, such as /laravel/reverb}
+port=${4:?the port the app listens on}
+reverb_port=${5:?the port Reverb listens on}
+host=${origin#*://}
+host=${host%%:*}
+
+mkdir -p storage
+umask 077
+# Made once and kept: changing them would sign every open page out of its
+# channel.
+if [ ! -f .secrets ]; then
+  {
+    echo "APP_KEY=base64:$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+    echo "REVERB_APP_KEY=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    echo "REVERB_APP_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  } > .secrets
+fi
+
+{
+  cat <<ENV
+APP_NAME="yrby-laravel live"
+APP_ENV=production
+APP_DEBUG=false
+APP_URL=$origin
+LOG_CHANNEL=stderr
+
+SERVER_HOST=127.0.0.1
+SERVER_PORT=$port
+LIVE_PREFIX=$prefix
+
+DB_CONNECTION=sqlite
+DATABASE_URL=sqlite://storage/live.sqlite?mode=rwc
+
+BROADCAST_CONNECTION=reverb
+REVERB_APP_ID=live
+# Where the app publishes: straight to Reverb on this machine.
+REVERB_HOST=127.0.0.1
+REVERB_PORT=$reverb_port
+REVERB_SCHEME=http
+REVERB_SERVER_HOST=127.0.0.1
+REVERB_SERVER_PORT=$reverb_port
+# Where browsers reach it: through the proxy.
+YRBY_REVERB_URL=$origin$reverb
+# Only pages of the site may connect, and not too many at once.
+REVERB_APP_ALLOWED_ORIGINS=$host,*.$host
+REVERB_APP_MAX_CONNECTIONS=400
+ENV
+  cat .secrets
+} > .env
+
+./yrby-laravel-live migrate --force
+echo "yrby-laravel live: ready in $(pwd)"

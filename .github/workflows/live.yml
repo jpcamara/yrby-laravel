@@ -1,0 +1,71 @@
+# Builds examples/live, the demo behind yrby.dev/laravel, for the server it
+# runs on, and publishes it as the `live` release. The server downloads that
+# on its next deploy, so it never compiles Rust itself.
+name: Live demo
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "database/**"
+      - "js/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "examples/live/**"
+      - ".github/workflows/live.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: live
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/live
+          key: release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Browser package
+        working-directory: js
+        run: npm ci && npm run build
+      - name: Page JavaScript
+        working-directory: examples/live
+        run: npm ci && npm run build
+      - name: Binary
+        working-directory: examples/live
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          mkdir -p package/public package/resources
+          cp examples/live/target/release/yrby-laravel-live package/
+          cp examples/live/deploy/install package/
+          cp -r examples/live/public/build package/public/
+          cp -r examples/live/resources/views package/resources/
+          echo "${GITHUB_SHA}" > package/REVISION
+          # What it links against, for the log.
+          ldd package/yrby-laravel-live
+          tar -czf yrby-laravel-live-x86_64-linux.tar.gz -C package .
+          ls -la yrby-laravel-live-x86_64-linux.tar.gz
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="The demo behind yrby.dev/laravel (examples/live), built from ${GITHUB_SHA}. Replaced on every build."
+          if gh release view live >/dev/null 2>&1; then
+            gh release upload live yrby-laravel-live-x86_64-linux.tar.gz --clobber
+            gh release edit live --notes "$notes" --prerelease
+          else
+            gh release create live yrby-laravel-live-x86_64-linux.tar.gz \
+              --title "Live demo build" --notes "$notes" --prerelease --target "${GITHUB_SHA}"
+          fi

@@ -647,6 +647,7 @@ READMEs cover rules in full.
 |---|---|---|---|
 | `DocumentOptions::encrypted()` | the model | off | Encrypt one attribute's document at rest. See below. |
 | `YRBY_COMPACT_EVERY` | `.env` | `64` | How many changes a document collects before they're merged into its snapshot. |
+| `YRBY_REVERB_URL` | `.env` | none | Where browsers reach Reverb, when that isn't where the app does: behind a proxy, or under a path, such as `https://example.com/reverb`. |
 | `onRefused` | `openDocument` | none | Called with the HTTP status when the app refuses a request for the document. |
 | `headers` | `openDocument` | none | Extra headers on the requests to the document's route. |
 | `fetch` | `openDocument` | the browser's | A `fetch` of your own, for a route on another origin or a client that isn't a browser. |
@@ -720,10 +721,12 @@ The same things, said the Laravel way:
 
 ### Try the demo
 
-There are two example apps. [`examples/minimal`](examples/minimal) is the
+There are three example apps. [`examples/minimal`](examples/minimal) is the
 smallest one that works: one model, one page, no sign-in, about 90 lines of
-Rust and JavaScript. `examples/demo`, below, has sign-in, a
-document per post and a policy.
+Rust and JavaScript. [`examples/live`](examples/live) is the one running at
+[yrby.dev/laravel](https://yrby.dev/laravel): open to anyone, a room per
+visitor, with limits in place of sign-in. `examples/demo`, below, has
+sign-in, a document per post and a policy.
 
 ```sh
 cd js && npm install && npm run build && cd ..
@@ -773,6 +776,10 @@ Her next keystroke is refused and her page says so.
     their page says so, and nobody else receives it;
   - someone on another team is refused the page and the document;
   - signing out works.
+- **The live demo** (`npm run e2e:live`) runs behind a proxy that serves the
+  app and Reverb under paths of one origin, as it is deployed: a visit gets
+  a room, two windows edit it together inside a frame, the app sets no
+  cookies, idle rooms are deleted and a room over its size is refused.
 - **From Node clients** (`npm run e2e`): catching up after a disconnect, large
   pastes, compaction, and who may open a post's document or join its channel:
   not a guest, not another team's member, not a request without Laravel's

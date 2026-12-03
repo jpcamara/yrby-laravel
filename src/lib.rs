@@ -185,6 +185,11 @@ pub struct YrbyConfig {
     /// its snapshot.
     #[env("YRBY_COMPACT_EVERY", default = 64)]
     pub compact_every: i64,
+    /// Where browsers reach Reverb, when that isn't where the app does
+    /// (`REVERB_HOST` and friends): behind a proxy, say, or under a path,
+    /// such as `https://example.com/reverb`. Empty means the same address.
+    #[env("YRBY_REVERB_URL")]
+    pub reverb_url: String,
 }
 
 /// Adds yrby's migration and the [`Yrby`] service. It adds no routes: a
@@ -365,7 +370,10 @@ impl Yrby {
                 Ok(Json(json!({
                     "channel": channel,
                     "handshake": opened.handshake,
-                    "reverb": reverb().as_ref().map(browser_connection),
+                    "reverb": reverb().as_ref().map(|settings| {
+                        let config = laravel::config();
+                        browser_connection(settings, &config.section::<YrbyConfig>().reverb_url)
+                    }),
                 })))
             }
             // The browser's socket asks to join the document's channel.
@@ -608,24 +616,36 @@ fn reverb() -> Option<laravel::config::broadcasting::Reverb> {
 
 /// What a browser needs to connect to Reverb: the public key and where the
 /// server is. Never the secret. The page needs no Echo setup of its own.
-fn browser_connection(settings: &laravel::config::broadcasting::Reverb) -> Value {
-    let (scheme, rest) = settings
-        .endpoint
-        .split_once("://")
-        .unwrap_or(("http", settings.endpoint.as_str()));
-    let authority = rest.split('/').next().unwrap_or(rest);
+///
+/// The address is the one the app itself uses, unless `YRBY_REVERB_URL`
+/// (`public`) names another for browsers, which may also carry a path.
+fn browser_connection(settings: &laravel::config::broadcasting::Reverb, public: &str) -> Value {
+    let address = if public.is_empty() {
+        settings.endpoint.as_str()
+    } else {
+        public
+    };
+    let (scheme, rest) = address.split_once("://").unwrap_or(("http", address));
+    let (authority, path) = match rest.split_once('/') {
+        Some((authority, path)) => (authority, path.trim_end_matches('/')),
+        None => (rest, ""),
+    };
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => {
             (host, port.parse::<u16>().ok())
         }
         _ => (authority, None),
     };
-    json!({
+    let mut connection = json!({
         "key": settings.key,
         "host": host,
         "port": port.unwrap_or(if scheme == "https" { 443 } else { 80 }),
         "scheme": scheme,
-    })
+    });
+    if !path.is_empty() {
+        connection["path"] = json!(format!("/{path}"));
+    }
+    connection
 }
 
 fn plain(error: impl std::fmt::Display) -> laravel::Error {

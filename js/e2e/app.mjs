@@ -162,7 +162,7 @@ export class Tab {
 
   /** The status of asking the post's route to let a socket join its channel, as the browser package does. */
   async join(post) {
-    const response = await this.fetch(`/posts/${post}/body`, {
+    const response = await this.fetch(`/yrby/post/${post}/body`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({ op: "subscribe", socket_id: "1.2" }),
@@ -182,7 +182,7 @@ export class Tab {
 
   /** The status of asking to open a post's document, as the editor page does first. */
   async open(post, headers = {}) {
-    const response = await this.fetch(`/posts/${post}/body`, {
+    const response = await this.fetch(`/yrby/post/${post}/body`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", ...headers },
       body: JSON.stringify({ op: "open" }),

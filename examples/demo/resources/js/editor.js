@@ -1,65 +1,68 @@
-// The editor page. Sign-in already happened on the server, so this opens the
-// post's document and hands it to an editor. There is no Echo to set up:
-// the document's route says where the app's Reverb server is.
+// The editor page. The page's <yrby-document> element opens the post's
+// document, and this hands it to an editor. There is no Echo to set up: the
+// document's route says where the app's Reverb server is.
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
-import { openDocument } from "yrby-laravel";
+import "yrby-laravel/element";
 
-const element = document.querySelector("#editor");
-const { postId, userName } = element.dataset;
 const status = document.querySelector("#status");
 const people = document.querySelector("#people");
+let editor;
 
-// Who this person is, for everyone else's carets and "here now" lists.
-const colors = ["#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed"];
-const user = { name: userName, color: colors[userName.length % colors.length] };
+// Every <yrby-document> in the app announces itself here once its document
+// has caught up with the server, so this is written once, whatever the
+// model. `target` is the element, and `detail` is its document.
+document.addEventListener("yrby:synced", ({ target, detail }) => {
+  const { doc, provider, awareness, session, user } = detail;
+  editor = new Editor({
+    element: target,
+    extensions: [
+      // The document keeps its own history, so Tiptap's undo is turned off.
+      StarterKit.configure({ undoRedo: false }),
+      Collaboration.configure({ document: doc }),
+      CollaborationCaret.configure({ provider, user }),
+    ],
+  });
+  // The element left the page, or now names another document.
+  detail.signal.addEventListener("abort", () => editor.destroy(), { once: true });
 
-// The post's body is a route in the app, which checks on every request that
-// this person is signed in and may edit the post. If it ever says no, the
-// document stops syncing and the page says so.
-let refused = null;
-const { doc, provider, awareness, session } = openDocument(`/posts/${postId}/body`, {
-  user,
-  onRefused(httpStatus) {
-    refused = httpStatus;
-    editor.setEditable(false);
-    showStatus();
-  },
+  // The rest is this page's own interface: a status line and a "here now" list.
+  const showStatus = () => {
+    if (target.dataset.refused) status.textContent = `no access (${target.dataset.refused})`;
+    else status.textContent = session.hasPending ? `${provider.status}, saving` : provider.status;
+  };
+  provider.onStatusChange(showStatus);
+  showStatus();
+
+  const showPeople = () => {
+    const names = [...awareness.getStates()]
+      .filter(([clientId, state]) => clientId !== doc.clientID && state?.user?.name)
+      .map(([, state]) => state.user.name);
+    people.textContent = names.length ? [...new Set(names)].sort().join(", ") : "just you";
+  };
+  awareness.on("change", showPeople);
+  showPeople();
+
+  // For the browser test, and for poking at it from the console.
+  window.yrby = { editor, session };
 });
 
-const editor = new Editor({
-  element,
-  extensions: [
-    // The document keeps its own history, so Tiptap's undo is turned off.
-    StarterKit.configure({ undoRedo: false }),
-    Collaboration.configure({ document: doc }),
-    CollaborationCaret.configure({ provider, user }),
-  ],
+// The app said no: the route checks on every request that this person is
+// signed in and may edit the post. The document has stopped syncing, so stop
+// them typing into it.
+document.addEventListener("yrby:refused", ({ target, detail }) => {
+  target.dataset.refused = detail.status;
+  editor?.setEditable(false);
+  status.textContent = `no access (${detail.status})`;
 });
-
-// The rest is this page's own interface: a status line and a "here now" list.
-function showStatus() {
-  if (refused) status.textContent = `no access (${refused})`;
-  else status.textContent = session.hasPending ? `${provider.status}, saving` : provider.status;
-}
-provider.onStatusChange(showStatus);
-showStatus();
-
-const showPeople = () => {
-  const names = [...awareness.getStates()]
-    .filter(([clientId, state]) => clientId !== doc.clientID && state?.user?.name)
-    .map(([, state]) => state.user.name);
-  people.textContent = names.length ? [...new Set(names)].sort().join(", ") : "just you";
-};
-awareness.on("change", showPeople);
-showPeople();
 
 // The button asks the server to write into the document itself (see
 // `posts::review`). Nothing here applies the change: it arrives the way
 // everyone else's changes do.
 document.querySelector("#review").addEventListener("click", async () => {
+  const { postId } = document.querySelector("yrby-document").dataset;
   const token = document.cookie.split("; ").find((pair) => pair.startsWith("XSRF-TOKEN="));
   await fetch(`/posts/${postId}/review`, {
     method: "POST",
@@ -69,6 +72,3 @@ document.querySelector("#review").addEventListener("click", async () => {
     },
   });
 });
-
-// For the browser test, and for poking at it from the console.
-window.yrby = { editor, session };

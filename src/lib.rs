@@ -4,24 +4,27 @@
 //! sends over its socket. So a client sends its changes over HTTP, to a route
 //! in your app, and the app relays them to everyone else through Reverb.
 //!
-//! Your app owns that route, one per document, and guards it the way it
-//! guards any other: with the session and a policy. The model says it has
-//! documents, and a route names the policy method that decides who may
-//! edit. That is all the server code a document needs:
+//! Your app owns that route and guards it the way it guards any other: with
+//! the session and a policy. The model says it has documents, and one route
+//! for the model names the policy method that decides who may edit them.
+//! That is all the server code a model's documents need:
 //!
 //! ```ignore
 //! // src/models.rs
 //! impl Collaborative for Post {}
 //!
 //! // src/routes/web.rs
-//! route.document("/posts/{post}/body", "body", PostPolicy::edit);
+//! route.documents(PostPolicy::edit);
 //! ```
 //!
-//! [`DocumentRoutes::document`] registers the `POST` route. On every request
-//! it requires a signed-in user, finds the record with route model binding,
-//! checks the policy, and hands the request to the record's document. So someone
-//! who loses access is refused on their next change. There are no tokens to
-//! issue, sign or expire.
+//! [`DocumentRoutes::documents`] registers `POST /yrby/post/{post}/{document_name}`,
+//! so a post's body is at `/yrby/post/42/body` and a new attribute needs no
+//! new route. On every request it requires a signed-in user, finds the record
+//! with route model binding, checks the policy, and hands the request to the
+//! record's document. So someone who loses access is refused on their next
+//! change. There are no tokens to issue, sign or expire.
+//! [`DocumentRoutes::document`] is the same for one document, at a URL of
+//! your choosing.
 //!
 //! A route that needs more than one policy check is an ordinary handler:
 //!

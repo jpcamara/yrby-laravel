@@ -6,6 +6,7 @@
     <title>{{ title }}</title>
     <style>
         body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+        yrby-document { display: block; }
         #editor .tiptap { border: 1px solid #d6d3d1; border-radius: .5rem; padding: .75rem 1rem; min-height: 14rem; outline: none; }
         /* Other people's carets, drawn by Tiptap's CollaborationCaret. */
         .collaboration-carets__caret { border-left: 2px solid; margin-left: -1px; position: relative; }
@@ -15,7 +16,7 @@
 <body>
 <h1>{{ title }}</h1>
 <p>Open this page in two windows and type in either.</p>
-<div id="editor" data-post-id="{{ post_id }}"></div>
+<yrby-document id="editor" src="/posts/{{ post_id }}/body"></yrby-document>
 <script type="module" src="/build/post.js"></script>
 </body>
 </html>

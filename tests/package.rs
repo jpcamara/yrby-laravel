@@ -42,6 +42,8 @@ impl ServiceProvider for Routes {
         });
         app.routing().web(|route| {
             route.document("/pages/{page}/body", "body", PagePolicy::edit);
+            route.documents(PagePolicy::edit);
+            route.documents(NotePolicy::signed_in);
         });
         app.migrations()
             .add(laravel::db::migrations!("tests/migrations"));
@@ -105,6 +107,15 @@ pub struct Page {
 }
 
 impl Collaborative for Page {}
+
+pub struct NotePolicy;
+
+#[policy]
+impl NotePolicy {
+    pub fn signed_in(_user: &User, _note: &Note) -> bool {
+        true
+    }
+}
 
 pub struct PagePolicy;
 
@@ -925,6 +936,99 @@ async fn a_page() -> (User, User, Page) {
     .await
     .unwrap();
     (ada, mallory, page)
+}
+
+// `route.documents(ability)` is one line for every document of a model.
+#[laravel::test(app = create)]
+async fn one_route_serves_every_document_of_a_model(app: Application) {
+    let _broadcasts = broadcast::fake();
+    let (ada, mallory, page) = a_page().await;
+    let notes = page.document("notes");
+    assert_eq!(notes.path(), format!("/yrby/page/{}/notes", page.id));
+    let post = |path: String, body: Value| {
+        app.post(&path)
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(body.to_string())
+    };
+    let open = || json!({ "op": "open" });
+
+    // The policy is checked as on any document route.
+    post(notes.path(), open()).await.assert_status(401);
+    post(notes.path(), open())
+        .acting_as(&mallory)
+        .await
+        .assert_status(403);
+
+    // Whoever may edit the page opens any of its documents, with no line
+    // of the app's naming them.
+    for name in ["notes", "summary"] {
+        let document = page.document(name);
+        let opened = post(document.path(), open()).acting_as(&ada).await;
+        opened.assert_ok();
+        let opened: Value = opened.json();
+        assert_eq!(opened["channel"], document.channel());
+    }
+    let (_, update) = typed("to do");
+    let change = json!({ "op": "message", "data": { "update": update, "id": 1 } });
+    post(notes.path(), change).acting_as(&ada).await.assert_ok();
+    assert_eq!(text_of(&notes.state().await.unwrap().unwrap()), "to do");
+    assert_eq!(page.document("summary").state().await.unwrap(), None);
+
+    // A page that doesn't exist, and a name that isn't one: 404.
+    post("/yrby/page/999999/notes".into(), open())
+        .acting_as(&ada)
+        .await
+        .assert_status(404);
+    for name in ["no.dots", "a%20b", &"n".repeat(65)] {
+        post(format!("/yrby/page/{}/{name}", page.id), open())
+            .acting_as(&ada)
+            .await
+            .assert_status(404);
+    }
+
+    // The body has a route of its own (`route.document`), so it is served
+    // there and not here: a stricter rule on it couldn't be walked around.
+    post(page.document("body").path(), open())
+        .acting_as(&ada)
+        .await
+        .assert_status(404);
+    post(format!("/pages/{}/body", page.id), open())
+        .acting_as(&ada)
+        .await
+        .assert_ok();
+}
+
+// A model that lists its documents serves those and no others.
+#[laravel::test(app = create)]
+async fn the_models_route_serves_only_the_documents_it_lists(app: Application) {
+    let ada = user("ada").await;
+    let note = laravel::model::create!(Note { title: "Private" })
+        .await
+        .unwrap();
+    let post = |name: &str, body: Value| {
+        app.post(format!("/yrby/note/{}/{name}", note.id))
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(body.to_string())
+            .acting_as(&ada)
+    };
+    post("bdoy", json!({ "op": "open" }))
+        .await
+        .assert_status(404);
+    post("body", json!({ "op": "open" })).await.assert_ok();
+
+    // And it is stored the way the model declares: encrypted.
+    let (_, update) = typed("swordfish");
+    post(
+        "body",
+        json!({ "op": "message", "data": { "update": update, "id": 1 } }),
+    )
+    .await
+    .assert_ok();
+    let stored = stored_values().await;
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].starts_with(ENCRYPTED) && !contains(&stored[0], "swordfish"));
 }
 
 // `route.document(uri, name, ability)` is the whole route.

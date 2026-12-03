@@ -1,7 +1,7 @@
 {
   "name": "yrby-laravel",
   "version": "0.0.1",
-  "description": "The browser side of yrby-laravel: collaborative Yjs documents for Laravel Rust over Reverb, with a React hook",
+  "description": "The browser side of yrby-laravel: collaborative Yjs documents for Laravel Rust over Reverb, with a page element and a React hook",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -15,6 +15,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./element": {
+      "types": "./dist/element.d.ts",
+      "default": "./dist/element.js"
     },
     "./react": {
       "types": "./dist/react.d.ts",

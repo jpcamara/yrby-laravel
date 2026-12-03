@@ -9,7 +9,8 @@ import { createRoot } from "react-dom/client";
 import { useDocument } from "yrby-laravel/react";
 
 const root = document.querySelector("#root");
-const { postId, userName } = root.dataset;
+// `body` is the document's route, from `post.document("body").path()`.
+const { body, userName } = root.dataset;
 
 const user = { name: userName, color: "#059669" };
 
@@ -25,7 +26,7 @@ function Post() {
 }
 
 function Body() {
-  const { document, refused } = useDocument(`/posts/${postId}/body`, { user });
+  const { document, refused } = useDocument(body, { user });
   return (
     <>
       <p className="muted">Status: <span id="status">{refused ? `no access (${refused})` : document ? "synced" : "connecting"}</span></p>

@@ -8,8 +8,6 @@
 <p class="muted">Status: <span id="status">connecting</span> · Here now: <span id="people">just you</span>
     · <button type="button" id="review">Add a note from the server</button>
     · <a href="/posts/{{ post_id }}/read">Read</a></p>
-<div id="editor"
-     data-post-id="{{ post_id }}"
-     data-user-name="{{ name }}"></div>
+<yrby-document id="editor" src="{{ body }}" user="{{ user }}" data-post-id="{{ post_id }}"></yrby-document>
 <script type="module" src="/build/editor.js"></script>
 {% endblock %}

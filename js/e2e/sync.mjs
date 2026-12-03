@@ -70,7 +70,7 @@ async function client(label, email = "ada@example.com") {
     // Open a post's body, as the editor page does.
     open(post) {
       const view = { refused: null };
-      const { lease, session } = openDocument(`/posts/${post}/body`, {
+      const { lease, session } = openDocument(`/yrby/post/${post}/body`, {
         connect,
         fetch,
         onRefused: (status) => { view.refused = status; },

@@ -119,6 +119,19 @@ impl CollaborativeDocument {
         &self.key
     }
 
+    /// Where [`route.documents`](crate::DocumentRoutes::documents) serves
+    /// this document, such as `/yrby/post/42/body`: what the page gives
+    /// `openDocument`, `useDocument` or `<yrby-document src>`. It is for a
+    /// record's document. One with a key of its own is served wherever you
+    /// put its route.
+    ///
+    /// ```ignore
+    /// view("post", data! { body => post.document("body").path() })
+    /// ```
+    pub fn path(&self) -> String {
+        format!("{}/{}", crate::routes::PREFIX, self.key)
+    }
+
     /// The private channel its changes go out on, such as
     /// `yrby.post.42.body`.
     pub fn channel(&self) -> String {

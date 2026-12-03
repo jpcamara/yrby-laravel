@@ -27,12 +27,18 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<View> {
 /// `GET /posts/{post}`: the editor page.
 pub async fn show(user: Authenticated<User>, post: Post) -> laravel::Result<View> {
     user.authorize(PostPolicy::edit, &post).await?;
+    // Who this person is, for everyone else's carets and "here now" lists.
+    let colors = ["#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed"];
+    let color = colors[user.name.len() % colors.len()];
     Ok(view(
         "post",
         data! {
             post_id => post.id,
             title => &post.title,
             name => &user.name,
+            // Where the page's <yrby-document> finds the post's body.
+            body => post.document("body").path(),
+            user => json!({ "name": user.name, "color": color }).to_string(),
         },
     ))
 }
@@ -44,9 +50,9 @@ pub async fn show_react(user: Authenticated<User>, post: Post) -> laravel::Resul
     Ok(view(
         "post_react",
         data! {
-            post_id => post.id,
             title => &post.title,
             name => &user.name,
+            body => post.document("body").path(),
         },
     ))
 }

@@ -26,8 +26,8 @@ Open http://localhost:8000 in two windows and type in either.
 | File | Lines | What it is |
 |---|---|---|
 | [`src/main.rs`](src/main.rs) | 61 | The app: the model, the provider, the page's route, the document's route |
-| [`resources/js/post.js`](resources/js/post.js) | 30 | Opens the document and hands it to Tiptap |
-| [`resources/views/post.html`](resources/views/post.html) | 21 | The page |
+| [`resources/js/post.js`](resources/js/post.js) | 32 | Hands the document to Tiptap |
+| [`resources/views/post.html`](resources/views/post.html) | 22 | The page, with the document's tag |
 | [`database/migrations`](database/migrations) | 10 | The `posts` table |
 | [`.env.example`](.env.example) | 14 | SQLite, and Reverb turned on |
 
@@ -44,9 +44,18 @@ route.post("/posts/{post}/body", |post: Post, request: Request| async move {
 });
 ```
 
+```html
+<!-- resources/views/post.html -->
+<yrby-document id="editor" src="/posts/{{ post_id }}/body"></yrby-document>
+```
+
 ```js
 // resources/js/post.js
-const { doc, provider } = openDocument(`/posts/${postId}/body`, { user });
+import "yrby-laravel/element";
+
+document.addEventListener("yrby:synced", ({ target, detail }) => {
+  // bind the editor to detail.doc and detail.provider
+});
 ```
 
 - **The model says it has documents.** `post.document("body")` is then the
@@ -55,9 +64,10 @@ const { doc, provider } = openDocument(`/posts/${postId}/body`, { user });
 - **The route is the document.** Laravel finds the post from the URL. The
   editor posts each change to the route. yrby saves the change, then sends
   it to everyone else through Reverb.
-- **`openDocument`** gives back a Yjs document and a provider, which is what
-  Tiptap's collaboration extensions take. The route tells the page where
-  Reverb is, so there is nothing to configure in the browser.
+- **The tag opens the document** at its `src`, and `yrby:synced` hands the
+  page a Yjs document and a provider, which is what Tiptap's collaboration
+  extensions take. The route tells the page where Reverb is, so there is
+  nothing to configure in the browser.
 
 The rest of `main.rs` is an ordinary Laravel Rust app: a `Post` model with a
 title, and a handler that shows the page for the one post, creating it on
@@ -67,8 +77,8 @@ the first visit.
 
 - **Who may edit.** The route checks nothing, so anyone who can open the
   page can read and change the document. In a real app the route takes the
-  signed-in user and asks a policy first. `route.document(...)` in the demo
-  does that in one line.
+  signed-in user and asks a policy first. `route.documents(PostPolicy::edit)`
+  in the demo does that in one line, for every document a post has.
 - **A build setup.** `.npmrc` is there only because the browser package
   isn't on npm yet: it makes `npm install` copy the package from this
   repository the way a published one would be installed.

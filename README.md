@@ -7,18 +7,20 @@ before anyone else sees it, and Reverb carries it to the other editors.
 
 A document is a route in your app, guarded the way you guard any route: with
 the session and a policy. Every change goes through that check, and there
-are no tokens to issue or expire. Once the package is installed, a document
-is two lines on the server and one in the page. There is no channel to
-register and no Echo to set up:
+are no tokens to issue or expire. Once the package is installed, a model is
+two lines on the server, whatever documents it has, and each document is
+one tag in the page. There is no channel to register and no Echo to set up:
 
 ```rust
-impl Collaborative for Post {}                                    // the model
-route.document("/posts/{post}/body", "body", PostPolicy::edit);  // its route
+impl Collaborative for Post {}        // the model
+route.documents(PostPolicy::edit);    // who may edit a post's documents
 ```
 
-```tsx
-const { document } = useDocument(`/posts/${post.id}/body`, { user });
+```html
+<yrby-document src="/yrby/post/42/body"></yrby-document>
 ```
+
+In a React page the tag is `useDocument("/yrby/post/42/body")`.
 
 Experimental. Laravel Rust is in beta, and this depends on `yrby-core` from a
 branch of yrby ([jpcamara/yrby#166](https://github.com/jpcamara/yrby/pull/166))
@@ -102,7 +104,7 @@ laravel migrate        # or: cargo run -- migrate
 
 This creates `y_documents` and `y_document_updates`.
 
-### 5. Declare the document and its route
+### 5. Declare the model and who may edit it
 
 Say which model has documents, and who may edit them. In the demo, a policy
 says everyone on a post's team may edit it:
@@ -122,21 +124,29 @@ impl PostPolicy {
 }
 ```
 
-Then give the post's body a route, naming that policy method:
+Then give posts their route, naming that policy method. This one line
+covers every document a post has:
 
 ```rust
 // src/routes/web.rs in a new app
 use yrby_laravel::DocumentRoutes;
 
 pub fn routes(route: &mut Router) {
-    route.document("/posts/{post}/body", "body", PostPolicy::edit);
+    route.documents(PostPolicy::edit);
 }
 ```
 
-`route.document` registers `POST /posts/{post}/body`. The browser opens the
-document there, sends every change there, and asks there to listen for
-other people's changes. The model and the user type come from the policy
-method, so the line names neither.
+`route.documents` registers `POST /yrby/post/{post}/{document_name}`, so the
+body of post 42 is at `/yrby/post/42/body`. The browser opens the document
+there, sends every change there, and asks there to listen for other
+people's changes. The model and the user type come from the policy method,
+so the line names neither.
+
+- **A new attribute needs no server change.** Put a tag for
+  `/yrby/post/42/summary` in a page and the post has a summary.
+- **A new model needs these two lines** and nothing else: its
+  `impl Collaborative` and its `route.documents`.
+- **`post.document("body").path()` is that URL,** for handing to the page.
 
 - **Every request is checked.** Opening the document and each change after
   it all come through the route, so they all meet the session, Laravel's
@@ -152,7 +162,11 @@ method, so the line names neither.
 - **It costs about a millisecond per change.** That is what the session,
   user and post lookups added when measured in a browser, with sessions kept
   in the database, on both Postgres and SQLite.
-- **`route.document` returns the route,** so you can add middleware or a
+- **Which names it serves is up to the model.** One that lists its
+  documents (`DOCUMENTS`, below) serves only those, and any other name is a
+  `404`. One that lists none serves any name made of letters, digits, `_`
+  and `-`, so whoever may edit a post may start a document on it.
+- **`route.documents` returns the route,** so you can add middleware or a
   name to it as you would to any other.
 
 The document is named after the record: the model's morph name, its id and
@@ -160,10 +174,22 @@ the attribute, so `post/42/body`. That is also recorded in the database,
 which is how the app finds the document later (see
 [A record's documents](#a-records-documents)).
 
+#### A document with a rule or a URL of its own
+
+`route.document` is the same thing for one document, at a URL you choose:
+
+```rust
+route.documents(PostPolicy::edit);
+route.document("/posts/{post}/review-notes", "review_notes", PostPolicy::review);
+```
+
+A document with a route of its own is served only there. The model's shared
+route answers `404` for it, so the stricter rule can't be walked around.
+
 #### When one policy method isn't enough
 
-`route.document` is short for a handler you can write yourself, for a route
-that needs more than one check or a user from another guard:
+Both are short for a handler you can write yourself, for a route that needs
+more than one check or a user from another guard:
 
 ```rust
 // src/handlers/posts.rs
@@ -183,7 +209,9 @@ route.post("/posts/{post}/body", posts::body);
 ```
 
 `sync` checks nothing itself. Whoever reaches it may read and change the
-document, so never call it before authorizing.
+document, so never call it before authorizing. The shared route doesn't
+know about a handler of your own: if the model also has `route.documents`,
+list its documents and leave this one out of the list.
 
 #### A document that belongs to no record
 
@@ -226,6 +254,66 @@ That brings `laravel-echo` and `pusher-js` with it. You don't set either
 up: the document's route tells the page where your Reverb server is, and the
 package connects to it.
 
+#### A tag in the page
+
+Put a `<yrby-document>` where the editor goes, with the document's URL:
+
+```rust
+// the page's handler
+Ok(view("post", data! {
+    body => post.document("body").path(),   // "/yrby/post/42/body"
+    user => json!({ "name": user.name, "color": "#2563eb" }).to_string(),
+}))
+```
+
+```html
+<!-- resources/views/post.html -->
+<yrby-document src="{{ body }}" user="{{ user }}"></yrby-document>
+```
+
+Then import the element once, and bind your editor in one listener. It
+serves every `<yrby-document>` in the app, whatever the model:
+
+```js
+// resources/js/app.js
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import Collaboration from "@tiptap/extension-collaboration";
+import CollaborationCaret from "@tiptap/extension-collaboration-caret";
+import "yrby-laravel/element";
+
+document.addEventListener("yrby:synced", ({ target, detail }) => {
+  const editor = new Editor({
+    element: target,
+    extensions: [
+      // The document keeps its own history, so Tiptap's undo is turned off.
+      StarterKit.configure({ undoRedo: false }),
+      Collaboration.configure({ document: detail.doc }),
+      CollaborationCaret.configure({ provider: detail.provider, user: detail.user }),
+    ],
+  });
+  detail.signal.addEventListener("abort", () => editor.destroy(), { once: true });
+});
+```
+
+| On `<yrby-document>` | What it is |
+|---|---|
+| `src` | The document's URL. Changing it closes the document and opens the other one. |
+| `user` | Who this person is, as JSON, for everyone else's carets. Optional. |
+| `yrby:synced` | Fires once the document has caught up with the server. Its `detail` has `doc`, `provider`, `awareness`, `session`, `user` and `signal`. |
+| `detail.signal` | Aborts when the element leaves the page or names another document. Remove the editor then. |
+| `yrby:refused` | The app refused a request for the document, and it has stopped syncing. `detail.status` is `401`, `403` or `419`. |
+| `element.current` | The same `detail`, for code that runs after the event. Undefined until synced. |
+
+- **Both events bubble,** so one listener on `document` covers elements
+  added to the page later.
+- **The element is `inert` until its document has synced,** so nobody types
+  into an editor that isn't showing the stored text yet.
+- **Give it `display: block`** in your stylesheet. A custom element is
+  inline until you say otherwise.
+- **It is the same element as in yrby's Rails client,** with `src` where
+  Rails has a signed `grant`.
+
 #### In a new Laravel Rust app (React)
 
 `laravel new` gives you Inertia and React. `useDocument` takes the URL of the document's route. It opens the document
@@ -247,7 +335,7 @@ type User = { name: string; color: string };
 
 export default function Post({ post, userName }: { post: { id: number }; userName: string }) {
     const user = { name: userName, color: '#2563eb' };
-    const { document, refused } = useDocument(`/posts/${post.id}/body`, { user });
+    const { document, refused } = useDocument(`/yrby/post/${post.id}/body`, { user });
 
     // `document` is null until it has caught up with the server.
     return document && <Editor document={document} user={user} editable={!refused} />;
@@ -286,11 +374,10 @@ got the text back from the database after a reload.
 
 #### Without React
 
-`openDocument` is what `useDocument` calls. The demo's first page uses it
-from plain JavaScript:
+`openDocument` is what the element and `useDocument` both call. Use it
+directly when you want the document without either:
 
 ```js
-// resources/js/editor.js, trimmed
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Collaboration from "@tiptap/extension-collaboration";
@@ -298,7 +385,7 @@ import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { openDocument } from "yrby-laravel";
 
 const user = { name: userName, color: "#2563eb" };
-const { doc, provider } = openDocument(`/posts/${postId}/body`, {
+const { doc, provider } = openDocument(`/yrby/post/${postId}/body`, {
   user,
   // The app said no: stop the person typing into a document that won't save.
   onRefused(status) {
@@ -437,6 +524,7 @@ it.
 | `.row()` | The document's row: its key and the record it belongs to. |
 | `.forget()` | Deletes the document and every change stored for it. |
 | `.key()`, `.channel()` | What it is stored under (`post/42/body`) and the channel its changes go out on. |
+| `.path()` | Where `route.documents` serves it (`/yrby/post/42/body`), for the page. |
 
 - **Getting the handle reads nothing.** Each call above goes to the
   database when you make it.
@@ -581,11 +669,12 @@ The same things, said the Laravel way:
 | yrby-rails | yrby-laravel |
 |---|---|
 | `rails generate yrby:install` | `providers.add(YrbyServiceProvider)`, once |
-| `<%= collaborative_document_tag @post, :body %>` | `route.document("/posts/{post}/body", "body", PostPolicy::edit)` and `useDocument(url)` in the page |
-| `import "yrby-client/element"` and a `yrby:synced` listener | `useDocument` gives the document once it has synced |
+| `<%= collaborative_document_tag @post, :body %>` | `<yrby-document src="{{ body }}">`, with `post.document("body").path()` as `body` |
+| `import "yrby-client/element"` and a `yrby:synced` listener | `import "yrby-laravel/element"` and the same listener. In React, `useDocument(url)` |
+| Nothing per model: the tag's grant names the record | `route.documents(PostPolicy::edit)`, once per model |
 | `include Y::Collaborative` | `impl Collaborative for Post {}` |
 | `has_collaborative_document :body, encrypted: true` | `DocumentOptions::new("body").encrypted()` in the model's `DOCUMENTS` |
-| A signed grant in the page, checked by the channel's `authorized?` | No grant. `route.document(...)` checks the session and the policy on every change |
+| A signed grant in the page, checked by the channel's `authorized?` | No grant. The model's route checks the session and the policy on every change |
 | `post.collaborative_document(:body)` | `post.document("body")` |
 | `.edit { \|doc\| ... }` | `.edit(\|doc\| ...)` |
 | `.y_doc`, `.load_state`, `.append(update)` | `.y_doc()`, `.state()`, `.append(&update)` |
@@ -622,8 +711,9 @@ another (the password is `password`), and open "Team notes" in both.
 "Add a note from the server" makes the app itself write a paragraph into the
 post, with `post.document("body").edit`. It appears in every open editor.
 
-`/posts/1/react` is the same editor as a React component using
-`useDocument`, the way a page is written in an app made with `laravel new`.
+The post's page uses a `<yrby-document>` tag. `/posts/1/react` is the same
+editor as a React component using `useDocument`, the way a page is written
+in an app made with `laravel new`.
 
 The "Read" link, `/posts/1/read`, is the post as a page to read: the server
 renders the document to HTML and plain text, with no editor and no
@@ -640,8 +730,10 @@ Her next keystroke is refused and her page says so.
   - a guest is sent to the login page, and lands on the post after signing in;
   - two people see each other's typing, carets and names;
   - a change the server makes with `edit` appears in both editors;
-  - a React page using `useDocument` syncs with a plain one, and keeps
-    syncing after its component is remounted;
+  - a page with a `<yrby-document>` tag and a React page using
+    `useDocument` sync with each other, and the React one keeps syncing
+    after its component is remounted;
+  - taking the tag out of the page removes its editor;
   - the page the server renders for a post has the same HTML the Tiptap
     editor gives for it, and its plain text;
   - a reload brings the document back from the database;
@@ -656,9 +748,9 @@ Her next keystroke is refused and her page says so.
   that a document is bound to its post, and that the app's polymorphic
   relationship finds it.
 - **The Rust tests** (`cargo test`) cover the package on its own, on all four
-  databases: what `route.document` answers a guest, someone the policy
-  refuses and someone it allows, for opening, changing and joining the
-  channel; that the channel signature is the one Reverb expects; server
+  databases: what `route.documents` and `route.document` answer a guest,
+  someone the policy refuses and someone it allows, for opening, changing
+  and joining the channel; which names a model's route serves; that the channel signature is the one Reverb expects; server
   edits; reading a document as HTML and as text; one model encrypted beside
   one that isn't, and a keyed document encrypted; compaction; and the
   storage rules.

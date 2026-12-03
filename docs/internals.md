@@ -675,3 +675,59 @@ async fn yrby() -> laravel::Result<Inject<Yrby>> {
   `channel()` answer. What `Yrby` keeps in public is `new` and `store`:
   enough to register one with a store of your own after the provider, which
   every handle then uses.
+
+## 13. One route for a model, and one element for the page
+
+In yrby's Rails gem a new model needs no server code: a view tag carries a
+signed grant that names the record and the attribute, and one channel serves
+them all. Here every change is checked against a policy instead, so a model
+has to name its policy once. `route.documents` is that one line:
+
+```rust
+// src/routes.rs
+let uri = format!("{PREFIX}/{morph}/{{{}}}/{{document_name}}", M::PARAMETER);
+self.post(&uri, move |user: Authenticated<U>, Bound(record): Bound<M>,
+                      Params(named): Params<Named>, request: Request| async move {
+    user.authorize(ability, &record).await?;
+    let name = named.document_name.as_str();
+    let listed = M::DOCUMENTS.iter().any(|document| document.name == name);
+    let served = if M::DOCUMENTS.is_empty() { is_segment(name) } else { listed };
+    let own_route = OWN_ROUTE.read().is_ok_and(|own| own.contains(&(TypeId::of::<M>(), name)));
+    if !served || own_route {
+        return Err(laravel::abort(404));
+    }
+    record.document(name).sync(&request).await
+})
+```
+
+- **The URL is `/yrby/` and the document's key.** The morph name is fixed
+  in the URI, the record comes from route model binding, and only the
+  attribute's name is free. `CollaborativeDocument::path` builds the same
+  string, so a handler can hand it to the page.
+- **The policy runs before the name is looked at,** so someone who may not
+  edit the record learns nothing about which documents it has.
+- **The name comes from the browser,** which is why it is limited: to the
+  model's list when it has one, and otherwise to 64 letters, digits, `_`
+  and `-`, which are safe in a key and a channel name.
+- **A document with its own `route.document` is left to it.**
+  `route.document` records the model and the name in a set, and the shared
+  route answers `404` for them. Otherwise a document given a stricter
+  policy on its own route could still be reached through the model's. A
+  handler written by hand isn't in that set, so the README says to list the
+  model's documents in that case.
+- **The morph name has to fit in a URL.** `route.documents` panics at
+  startup for one that doesn't, such as a class path with `::`.
+
+The browser's counterpart is `<yrby-document src>` (`js/src/element.ts`),
+which is `openDocument` held open for as long as the element is in the
+page:
+
+- **It opens in a microtask** after it is connected or its attributes
+  change, so a script that sets `user` right after importing the module is
+  in time, and moving the element within the page keeps its document.
+- **`yrby:synced` carries an `AbortSignal`.** It aborts before the document
+  closes, so the editor stops writing first.
+- **It has the Rails element's events and fields** (`doc`, `provider`,
+  `signal`), so the listener an app writes is the same in both. It has no
+  Turbo handling, because a Laravel Rust page isn't cached and restored the
+  way a Turbo page is.

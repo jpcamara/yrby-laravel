@@ -96,6 +96,12 @@ await run("two windows edit the minimal app's post together (sqlite, Reverb)", a
   const third = await open("a window opened later");
   await waitFor("a window opened later loads it from the database", async () => (await text(third)) === both);
 
+  // The element gives its document back when it leaves the page, and tells
+  // the editor to go first.
+  await third.evaluate(() => document.querySelector("yrby-document").remove());
+  await waitFor("taking the element out of the page removes its editor", () =>
+    third.evaluate(() => window.yrby.editor.isDestroyed));
+
   check(`no page threw an error${errors.length ? `: ${errors.join("; ")}` : ""}`, errors.length === 0);
   await browser.close();
 });

@@ -162,7 +162,7 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
   // other team's document directly.
   const refused = await mallory.evaluate(async () => {
     const token = decodeURIComponent(document.cookie.split("; ").find((pair) => pair.startsWith("XSRF-TOKEN=")).slice("XSRF-TOKEN=".length));
-    const response = await fetch("/posts/1/body", {
+    const response = await fetch("/yrby/post/1/body", {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", "x-xsrf-token": token },
       body: JSON.stringify({ op: "open" }),

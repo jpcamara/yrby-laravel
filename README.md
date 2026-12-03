@@ -30,9 +30,9 @@ const { document } = useDocument(body);   // the page, in React or Vue
 A template page has a tag instead: `{{ yrby_document(body) }}`. Nobody
 writes a URL.
 
-Laravel Rust is in beta too, and this depends on `yrby-core` from a branch of
-yrby ([jpcamara/yrby#166](https://github.com/jpcamara/yrby/pull/166)) until
-that crate is published.
+Laravel Rust is in beta too, and this depends on `yrby-core` from
+[yrby's repository](https://github.com/jpcamara/yrby) until that crate is
+published.
 
 ## Using it
 

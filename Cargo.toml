@@ -29,9 +29,9 @@ sqlite = ["laravel-rust/database-sqlite"]
 
 [dependencies]
 laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }
-# yrby's sync and storage rules. From git until yrby-core is published: it
-# lives on a branch of yrby (jpcamara/yrby#166).
-yrby-core = { git = "https://github.com/jpcamara/yrby", branch = "feat/yrby-core", features = ["engine"] }
+# yrby's sync and storage rules. From yrby's repository until yrby-core is
+# published.
+yrby-core = { git = "https://github.com/jpcamara/yrby", branch = "main", features = ["engine"] }
 # Turning a document into HTML and plain text. From git until the Tiptap and
 # Lexxy presets are published: they are on a branch of yrby.
 prosemirror-yjs-html = { git = "https://github.com/jpcamara/yrby", branch = "feat/rust-editor-renderers" }

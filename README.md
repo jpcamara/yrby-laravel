@@ -572,6 +572,10 @@ post, with `yrby.edit`. It appears in every open editor.
 `/posts/1/react` is the same editor as a React component using
 `useDocument`, the way a page is written in an app made with `laravel new`.
 
+The "Read" link, `/posts/1/read`, is the post as a page to read: the server
+renders the document to HTML and plain text, with no editor and no
+JavaScript.
+
 To see the check on every change, move Grace to the other team while her
 page is open (`UPDATE users SET team_id = 2 WHERE email = 'grace@example.com'`).
 Her next keystroke is refused and her page says so.

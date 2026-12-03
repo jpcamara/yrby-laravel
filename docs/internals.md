@@ -9,8 +9,8 @@ Laravel Rust's routes, database and broadcasting. The code below is from
 `src/lib.rs`, `src/routes.rs` and `src/store.rs`, trimmed where marked.
 Sections 1 to 7 follow one keystroke from the request to the acknowledgment.
 Section 8 covers how a document is tied to a record, section 9 what a model
-declares, section 10 how server code edits a document, and section 11 how
-it reads one as HTML.
+declares, section 10 how server code edits a document, section 11 how it
+reads one as HTML, and section 12 how a record hands out its documents.
 
 ## 1. The provider adds a service and a migration, and no routes
 
@@ -63,9 +63,9 @@ impl DocumentRoutes for Router {
     {
         self.post(
             uri,
-            move |user: Authenticated<U>, Bound(record): Bound<M>, yrby: Inject<Yrby>, request: Request| async move {
+            move |user: Authenticated<U>, Bound(record): Bound<M>, request: Request| async move {
                 user.authorize(ability, &record).await?;
-                yrby.sync_for(&record, name, &request).await
+                record.document(name).sync(&request).await
             },
         )
     }
@@ -107,7 +107,7 @@ impl Yrby {
 }
 ```
 
-## 3. `sync_for` reads the request and hands it to the engine
+## 3. `sync` reads the request and hands it to the engine
 
 The browser posts one of three bodies to the route. Nothing about the
 request is kept between them, so any process can serve any document. The
@@ -422,10 +422,10 @@ holds the whole document.
 
 ## 8. A document is bound to a record with Laravel's polymorphic columns
 
-`sync_for(&post, "body", &request)` names the document after the record, and
-when a page opens it, records which record and attribute the document holds.
-Both come from Laravel's own description of the model, so the package needs
-no configuration and never sees your types:
+`post.document("body")` names the document after the record, and when a page
+opens it, `sync` records which record and attribute the document holds. Both
+come from Laravel's own description of the model, so the package needs no
+configuration and never sees your types:
 
 ```rust
 // src/lib.rs
@@ -435,22 +435,31 @@ pub fn key_for<M: Model>(record: &M, name: &str) -> String {
     format!("{}/{}/{}", M::META.morph, M::META.key.get(record), name)
 }
 
-pub async fn sync_for<M: Collaborative>(
+// src/document.rs: what `post.document("body")` holds
+CollaborativeDocument {
+    key: Yrby::key_for(record, name),
+    binding: Some(Binding {
+        record_type: M::META.morph.to_string(),
+        record_id: *M::META.key.get(record),
+        name: name.to_string(),
+    }),
+    encrypt: M::encrypts(name),      // section 9
+    undeclared,                       // section 12
+}
+
+// src/lib.rs
+pub(crate) async fn sync_at(
     &self,
-    record: &M,
-    name: &str,
+    document: &CollaborativeDocument,
     request: &Request,
 ) -> laravel::Result<Json<Value>> {
-    let key = Self::key_for(record, name);
+    document.declared()?;
     let body: SyncRequest = parse_body(request)?;
     // Once per page load, not on every keystroke.
     if matches!(body, SyncRequest::Open) {
-        self.store
-            .bind(&key, M::META.morph, *M::META.key.get(record), name)
-            .await
-            .map_err(plain)?;
+        self.bind(document, &self.store).await?;
     }
-    self.handle(&key, body, socket_of(request), M::encrypts(name)).await
+    self.handle(&document.key, body, socket_of(request), document.encrypt).await
 }
 ```
 
@@ -529,7 +538,7 @@ fn writing(&self, encrypt: bool) -> Arc<DatabaseStore> {
 
 - **Only writing needs the declaration.** An encrypted value starts with a
   marker (section 5), so reading works the same for every document, and
-  `state_for` asks only for a `Model`.
+  reading never asks whether a document was declared encrypted.
 - **`YRBY_ENCRYPT=true` is the store's own default,** so it encrypts every
   document, declared or not. The Rails gem has no such switch.
 - **The clone is two fields,** the compaction threshold and the flag. The
@@ -543,13 +552,12 @@ A comparison of state vectors would miss a deletion, which adds nothing new.
 
 ```rust
 // src/lib.rs, trimmed
-pub async fn edit<M: Collaborative>(
+pub(crate) async fn edit_at(
     &self,
-    record: &M,
-    name: &str,
+    document: &CollaborativeDocument,
     change: impl FnOnce(&Doc),
 ) -> laravel::Result<Option<Vec<u8>>> {
-    let doc = self.y_doc_for(record, name).await?;
+    let doc = self.y_doc_at(&document.key).await?;
     let changes = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let seen = changes.clone();
     doc.observe_update_v1("yrby-laravel", move |_, event| {
@@ -563,10 +571,10 @@ pub async fn edit<M: Collaborative>(
         _ => yrs::merge_updates_v1(&changes)?,
     };
 
-    self.append(record, name, &update).await?;      // bind, then store
+    self.append_at(document, &update).await?;       // bind, then store
     let frame = Message::Sync(SyncMessage::Update(update.clone())).encode_v1();
     ReverbRelay { socket: None }                    // nobody is left out
-        .relay(&Self::key_for(record, name), json!({ "update": STANDARD.encode(frame) }).to_string())
+        .relay(&document.key, json!({ "update": STANDARD.encode(frame) }).to_string())
         .await?;
     Ok(Some(update))
 }
@@ -583,11 +591,14 @@ each loads its own `Doc` with its own client id, and Yjs merges the results.
 
 ## 11. Reading a document as HTML is a walk over the stored structure
 
-Nothing in the read path is Laravel's. `y_doc_for` builds a `yrs::Doc` from
-the stored rows, and a renderer walks it:
+Nothing in the read path is Laravel's. `y_doc` builds a `yrs::Doc` from the
+stored rows, and a renderer walks it. `to_html` on the document does both:
 
 ```rust
-let doc = yrby.y_doc_for(&post, "body").await?;
+let html = post.document("body").to_html(&ProseMirror::tiptap()).await?;
+
+// The same, in two steps:
+let doc = post.document("body").y_doc().await?;
 let html = ProseMirror::tiptap().to_html(&doc);
 ```
 
@@ -613,3 +624,50 @@ runs, so a Tiptap document's HTML is the same in both.
 - **Each call reads from the database.** Nothing is cached. An app that
   shows the same document often can store the HTML when the document
   changes.
+
+## 12. A record hands out its documents, with nothing to inject
+
+Laravel's own search package puts its calls on the model: `Post::search(..)`
+needs no service passed in. yrby-laravel follows it. `Collaborative` has one
+provided method, and what it returns is a description of the document, not a
+connection to anything:
+
+```rust
+// src/lib.rs
+pub trait Collaborative: Model<Key = i64> {
+    const DOCUMENTS: &'static [DocumentOptions] = &[];
+
+    fn document(&self, name: &str) -> CollaborativeDocument
+    where
+        Self: Sized,
+    {
+        CollaborativeDocument::of(self, name)
+    }
+}
+
+// src/document.rs
+pub async fn edit(&self, change: impl FnOnce(&Doc)) -> laravel::Result<Option<Vec<u8>>> {
+    yrby().await?.edit_at(self, change).await
+}
+
+async fn yrby() -> laravel::Result<Inject<Yrby>> {
+    laravel::resolve::<Yrby>().await
+}
+```
+
+- **Each call asks Laravel's container for the service** the provider
+  registered, with `laravel::resolve`. That works in a request, a job, a
+  command and a test, so the handle works in all of them, and it uses the
+  app's settings (`YRBY_COMPACT_EVERY`, `YRBY_ENCRYPT`).
+- **`yrby_laravel::document(key)` is the same type** with no record behind
+  it. Everything else is shared, so a keyed document can be edited, read
+  and rendered like a record's.
+- **A listed name is checked, lazily.** `of` compares the name with
+  `DOCUMENTS` when the model declares any, and keeps the complaint. Every
+  call that touches the database returns it as an error first, so a typo
+  fails where it's used and never creates a second document. Search does
+  the same with its marks: a filter on an unmarked field is refused before
+  the engine is asked.
+- **`Yrby`'s own methods remain** (`yrby.edit(&post, "body", ..)` and the
+  rest). They build the same handle and call the same code, for an app that
+  holds a `Yrby` with a store of its own.

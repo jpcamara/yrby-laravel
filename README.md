@@ -167,23 +167,37 @@ that needs more than one check or a user from another guard:
 
 ```rust
 // src/handlers/posts.rs
+use yrby_laravel::Collaborative;
+
 pub async fn body(
     user: Authenticated<User>,
     post: Post,
-    yrby: Inject<Yrby>,
     request: Request,
 ) -> laravel::Result<Json<Value>> {
     user.authorize(PostPolicy::edit, &post).await?;
-    yrby.sync_for(&post, "body", &request).await
+    post.document("body").sync(&request).await
 }
 
 // src/routes/web.rs
 route.post("/posts/{post}/body", posts::body);
 ```
 
-`sync_for` checks nothing itself. Whoever reaches it may read and change the
-document, so never call it before authorizing. For a document that belongs
-to no record, `yrby.sync(key, &request)` takes any key.
+`sync` checks nothing itself. Whoever reaches it may read and change the
+document, so never call it before authorizing.
+
+#### A document that belongs to no record
+
+`yrby_laravel::document(key)` is a document under a key of your choosing,
+such as one shared pad or a document per room. It does everything a
+record's document does:
+
+```rust
+route.post("/pad", |request: Request| async move {
+    yrby_laravel::document("pad").sync(&request).await
+});
+```
+
+[`examples/minimal`](examples/minimal) is a whole app built on that route.
 
 ### 6. Run the app and Reverb
 
@@ -384,41 +398,63 @@ let documents = post.documents().order_by(Document::id.asc()).get().await?;
   two documents.
 - **The model leaves the contents out on purpose,** so loading the
   relationship never drags a snapshot along. Read a document's contents
-  with `yrby.y_doc_for`, below.
-- **When a record is deleted,** call `yrby.forget(&post, "body")` to delete
-  its document and the changes stored for it.
+  with `post.document("body")`, below.
+- **When a record is deleted,** call `post.document("body").forget()` to
+  delete its document and the changes stored for it.
 - **The record's key has to be an integer** for now.
 
 ### Reading and editing from server code
 
-Inject `Yrby` into a handler, a job or a command, and reach a document
-through its record. `edit` changes it the way a browser does: your closure
-gets the current document, what it changed is stored, and every open editor
-receives it.
+A record hands out its documents, the way a searchable model hands out
+`Post::search`. In a handler, a job or a command, `post.document("body")` is
+the post's body. There is nothing to inject.
 
 ```rust
+use yrby_laravel::Collaborative;
 use yrby_laravel::yrs::{Transact, XmlElementPrelim, XmlFragment, XmlTextPrelim};
 
 // From the demo: add a paragraph to a post's body. Tiptap keeps its content
 // in the XML fragment "default", where a paragraph is an element holding text.
-yrby.edit(&post, "body", |doc| {
-    let body = doc.get_or_insert_xml_fragment("default");
-    let paragraph = XmlElementPrelim::new("paragraph", [XmlTextPrelim::new(note).into()]);
-    body.push_back(&mut doc.transact_mut(), paragraph);
-})
-.await?;
+post.document("body")
+    .edit(|doc| {
+        let body = doc.get_or_insert_xml_fragment("default");
+        let paragraph = XmlElementPrelim::new("paragraph", [XmlTextPrelim::new(note).into()]);
+        body.push_back(&mut doc.transact_mut(), paragraph);
+    })
+    .await?;
 ```
 
-| Call | What it does |
-|---|---|
-| `yrby.edit(&post, "body", \|doc\| ...)` | Changes the document, stores the change and sends it to every open editor. Gives back the change, or `None` if the closure wrote nothing. |
-| `yrby.y_doc_for(&post, "body")` | The document as a `yrs::Doc`, built from the database on each call. Empty if nothing has been written. |
-| `ProseMirror::tiptap().to_html(&doc)` | That document as HTML. See the next section. |
-| `yrby.state_for(&post, "body")` | The same contents as one Yjs update, or `None`. |
-| `yrby.append(&post, "body", &update)` | Stores a Yjs update you already have, such as an import. Nobody is told; editors get it when they next sync. |
-| `yrby.document_for(&post, "body")` | The document's row: its key and the record it belongs to. |
-| `yrby.forget(&post, "body")` | Deletes the document and every change stored for it. |
+`edit` changes the document the way a browser does: your closure gets the
+current document, what it changed is stored, and every open editor receives
+it.
 
+| On `post.document("body")` | What it does |
+|---|---|
+| `.sync(&request)` | Answers the editor's request. This is what the document's route returns. |
+| `.edit(\|doc\| ...)` | Changes the document, stores the change and sends it to every open editor. Gives back the change, or `None` if the closure wrote nothing. |
+| `.to_html(&renderer)`, `.to_text(&renderer)` | The document as HTML or plain text. See the next section. |
+| `.y_doc()` | The document as a `yrs::Doc`, built from the database on each call. Empty if nothing has been written. |
+| `.state()` | The same contents as one Yjs update, or `None`. |
+| `.append(&update)` | Stores a Yjs update you already have, such as an import. Nobody is told; editors get it when they next sync. |
+| `.row()` | The document's row: its key and the record it belongs to. |
+| `.forget()` | Deletes the document and every change stored for it. |
+| `.key()`, `.channel()` | What it is stored under (`post/42/body`) and the channel its changes go out on. |
+
+- **Getting the handle reads nothing.** Each call above goes to the
+  database when you make it.
+- **Bring the trait into scope** with `use yrby_laravel::Collaborative;`
+  where you call `.document(...)`.
+- **A model that lists its documents has only those.** With the list below,
+  `post.document("bdoy")` is an error when it's used, instead of a second,
+  empty document. A model with an empty `impl Collaborative` takes any
+  name.
+
+  ```rust
+  impl Collaborative for Post {
+      const DOCUMENTS: &'static [DocumentOptions] =
+          &[DocumentOptions::new("body"), DocumentOptions::new("summary")];
+  }
+  ```
 - **Use `yrby_laravel::yrs`** for the document's types. It is the `yrs` this
   package was built with, so the versions can't drift apart.
 - **What goes in the document depends on your editor.** Tiptap and
@@ -431,10 +467,17 @@ The server can turn a document into HTML itself, with no Node and no
 headless browser. Use it for a page people read, an email, or a feed.
 
 ```rust
-use yrby_laravel::ProseMirror;
+use yrby_laravel::{Collaborative, ProseMirror};
 
-let doc = yrby.y_doc_for(&post, "body").await?;
 let tiptap = ProseMirror::tiptap();
+let html = post.document("body").to_html(&tiptap).await?.unwrap_or_default();
+```
+
+To render one document more than once, load it once and hand it to the
+renderer yourself:
+
+```rust
+let doc = post.document("body").y_doc().await?;
 let html = tiptap.to_html(&doc).unwrap_or_default();
 let text = tiptap.to_text(&doc).unwrap_or_default();
 ```
@@ -510,7 +553,7 @@ impl Collaborative for Post {
 
 Every update and snapshot yrby writes for a post's body is then encrypted
 with Laravel's own encrypter, whether it came from a browser or from
-`yrby.edit`. That means your `APP_KEY` and `APP_CIPHER`, and after a key
+`edit`. That means your `APP_KEY` and `APP_CIPHER`, and after a key
 rotation, the old keys in `APP_PREVIOUS_KEYS` still read what they wrote.
 Other attributes and other models stay plain. `YRBY_ENCRYPT=true` encrypts
 every document instead, declared or not.
@@ -540,12 +583,14 @@ The same things, said the Laravel way:
 | `include Y::Collaborative` | `impl Collaborative for Post {}` |
 | `has_collaborative_document :body, encrypted: true` | `DocumentOptions::new("body").encrypted()` in the model's `DOCUMENTS` |
 | A signed grant in the page, checked by the channel's `authorized?` | No grant. `route.document(...)` checks the session and the policy on every change |
-| `post.collaborative_document(:body).edit { \|doc\| ... }` | `yrby.edit(&post, "body", \|doc\| ...)` |
-| `.y_doc`, `.load_state`, `.append(update)` | `yrby.y_doc_for`, `yrby.state_for`, `yrby.append` |
-| `Y::Tiptap.new(doc).to_html`, `Y::Lexical.new(doc).to_html` | `ProseMirror::tiptap().to_html(&doc)`, `Lexical::new().to_html(&doc)` |
+| `post.collaborative_document(:body)` | `post.document("body")` |
+| `.edit { \|doc\| ... }` | `.edit(\|doc\| ...)` |
+| `.y_doc`, `.load_state`, `.append(update)` | `.y_doc()`, `.state()`, `.append(&update)` |
+| `Y::Tiptap.new(doc).to_html`, `Y::Lexical.new(doc).to_html` | `.to_html(&ProseMirror::tiptap())`, `.to_html(&Lexical::new())` |
 | `Y::Lexxy.new(doc).to_html` | Not here yet: `Lexical::new()` renders core Lexical, without Lexxy's own nodes |
-| `Y::Decoder.text(state)` | `.to_text(&doc)` on either renderer |
-| `.key` | `Yrby::key_for(&post, "body")` |
+| `Y::Decoder.text(state)` | `.to_text(&renderer)` |
+| `.key` | `.key()` |
+| A key-only document on `Y::DocumentChannel` | `yrby_laravel::document("pad")` |
 | `has_collaborative_document :body, channel: "..."` | Not here: write the route yourself (step 5) |
 | Any record key, through GlobalID | Integer keys only |
 
@@ -572,7 +617,7 @@ another (the password is `password`), and open "Team notes" in both.
 `mallory@example.com` is on another team and gets a 403 for that post.
 
 "Add a note from the server" makes the app itself write a paragraph into the
-post, with `yrby.edit`. It appears in every open editor.
+post, with `post.document("body").edit`. It appears in every open editor.
 
 `/posts/1/react` is the same editor as a React component using
 `useDocument`, the way a page is written in an app made with `laravel new`.
@@ -591,7 +636,7 @@ Her next keystroke is refused and her page says so.
   Playwright):
   - a guest is sent to the login page, and lands on the post after signing in;
   - two people see each other's typing, carets and names;
-  - a change the server makes with `yrby.edit` appears in both editors;
+  - a change the server makes with `edit` appears in both editors;
   - a React page using `useDocument` syncs with a plain one, and keeps
     syncing after its component is remounted;
   - the page the server renders for a post has the same HTML the Tiptap

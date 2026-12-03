@@ -49,12 +49,12 @@ impl ServiceProvider for Routes {
 
 /// A document under any key, named in `x-document`. `x-refuse` stands in for
 /// an app whose policy says no.
-async fn sync_named(yrby: Inject<Yrby>, request: Request) -> laravel::Result<Json<Value>> {
+async fn sync_named(request: Request) -> laravel::Result<Json<Value>> {
     if request.header("x-refuse").is_some() {
         return Err(laravel::abort(403));
     }
     let key = request.header("x-document").or_abort(400)?.to_string();
-    yrby.sync(&key, &request).await
+    yrby_laravel::document(key).sync(&request).await
 }
 
 #[model]
@@ -117,12 +117,8 @@ async fn sync_note(
 }
 
 /// A record's document, with the post bound from the route.
-async fn sync_post(
-    post: Post,
-    yrby: Inject<Yrby>,
-    request: Request,
-) -> laravel::Result<Json<Value>> {
-    yrby.sync_for(&post, "body", &request).await
+async fn sync_post(post: Post, request: Request) -> laravel::Result<Json<Value>> {
+    post.document("body").sync(&request).await
 }
 
 /// Open the document `key`, as a page does first.
@@ -1285,4 +1281,148 @@ async fn a_document_declared_encrypted_reads_the_same_way(_app: Application) {
         ProseMirror::tiptap().to_html(&doc).unwrap(),
         "<p>For your eyes only</p>"
     );
+}
+
+// As `post.collaborative_document(:body)` in Rails: the document hangs off
+// the record, the way `Post::search` hangs off a searchable model.
+#[laravel::test(app = create)]
+async fn a_record_hands_out_its_documents(_app: Application) {
+    let broadcasts = broadcast::fake();
+    let post = laravel::model::create!(Post { title: "Notes" })
+        .await
+        .unwrap();
+    let body = post.document("body");
+    assert_eq!(body.key(), format!("post/{}/body", post.id));
+    assert_eq!(body.channel(), format!("yrby.post.{}.body", post.id));
+
+    // Nothing is stored until something is written.
+    assert_eq!(body.state().await.unwrap(), None);
+    assert_eq!(body.row().await.unwrap(), None);
+    assert_eq!(body.to_html(&ProseMirror::tiptap()).await.unwrap(), None);
+
+    let update = body
+        .edit(|doc| {
+            let fragment = doc.get_or_insert_xml_fragment("default");
+            let mut txn = doc.transact_mut();
+            let paragraph = fragment.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            paragraph.push_back(&mut txn, XmlTextPrelim::new("Hello"));
+        })
+        .await
+        .unwrap()
+        .expect("a change");
+
+    // Stored, bound to the record, and sent to the open editors.
+    let sent = broadcasts.broadcast_named(yrby_laravel::UPDATE_EVENT);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(broadcast_update(&sent[0].payload), update);
+    let row = body.row().await.unwrap().expect("bound");
+    assert_eq!(row.record_type.as_deref(), Some("post"));
+    assert_eq!(row.record_id, Some(post.id));
+
+    // It reads back as a document, as HTML and as text.
+    let tiptap = ProseMirror::tiptap();
+    assert_eq!(
+        body.to_html(&tiptap).await.unwrap().as_deref(),
+        Some("<p>Hello</p>")
+    );
+    assert_eq!(
+        body.to_text(&tiptap).await.unwrap().as_deref(),
+        Some("Hello")
+    );
+    assert_eq!(body.to_html(&Lexical::new()).await.unwrap(), None);
+    let doc = body.y_doc().await.unwrap();
+    assert_eq!(tiptap.to_html(&doc).as_deref(), Some("<p>Hello</p>"));
+
+    // It is the document the service reaches by the same record and name.
+    assert_eq!(
+        body.state().await.unwrap(),
+        Yrby::new().state_for(&post, "body").await.unwrap()
+    );
+
+    // `append` saves without telling anyone.
+    let notes = post.document("notes");
+    for update in updates(&["imported ", "text"]) {
+        notes.append(&update).await.unwrap();
+    }
+    assert_eq!(
+        broadcasts.broadcast_named(yrby_laravel::UPDATE_EVENT).len(),
+        1
+    );
+    assert_eq!(
+        text_of(&notes.state().await.unwrap().unwrap()),
+        "imported text"
+    );
+
+    body.forget().await.unwrap();
+    assert_eq!(body.state().await.unwrap(), None);
+    assert_eq!(body.row().await.unwrap(), None);
+}
+
+#[laravel::test(app = create)]
+async fn a_model_that_lists_its_documents_has_only_those(_app: Application) {
+    let note = laravel::model::create!(Note { title: "Private" })
+        .await
+        .unwrap();
+
+    // `Note` declares `body`. A typo is an error, not a second document.
+    let typo = note.document("bdoy");
+    let error = typo.edit(|_| {}).await.unwrap_err().to_string();
+    assert!(
+        error.contains(r#""bdoy" isn't a document of `note`"#),
+        "{error}"
+    );
+    assert!(error.contains("declares: body"), "{error}");
+    assert!(typo.state().await.is_err());
+    assert!(typo.y_doc().await.is_err());
+    assert!(typo.append(&[0, 0]).await.is_err());
+    assert!(typo.forget().await.is_err());
+    assert!(Yrby::new().edit(&note, "bdoy", |_| {}).await.is_err());
+
+    // The declared one works, and is stored encrypted, as declared.
+    note.document("body")
+        .edit(|doc| append_text(doc, "secret"))
+        .await
+        .unwrap()
+        .expect("a change");
+    let stored = db::table("y_document_updates")
+        .pluck::<Vec<u8>>("payload")
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].starts_with(ENCRYPTED) && !contains(&stored[0], "secret"));
+
+    // A model with an empty `impl Collaborative` takes any name.
+    let post = laravel::model::create!(Post { title: "Notes" })
+        .await
+        .unwrap();
+    post.document("anything")
+        .edit(|doc| append_text(doc, "fine"))
+        .await
+        .unwrap()
+        .expect("a change");
+}
+
+#[laravel::test(app = create)]
+async fn a_document_with_a_key_of_its_own_needs_no_record(_app: Application) {
+    let pad = yrby_laravel::document("pad");
+    assert_eq!(pad.key(), "pad");
+    assert_eq!(pad.channel(), "yrby.pad");
+    assert_eq!(pad.row().await.unwrap(), None);
+
+    pad.edit(|doc| append_text(doc, "shared"))
+        .await
+        .unwrap()
+        .expect("a change");
+
+    let doc = pad.y_doc().await.unwrap();
+    assert_eq!(
+        doc.get_or_insert_text("body").get_string(&doc.transact()),
+        "shared"
+    );
+    let row = pad.row().await.unwrap().expect("stored");
+    assert_eq!(row.key, "pad");
+    assert_eq!(row.record_type, None);
+
+    pad.forget().await.unwrap();
+    assert_eq!(pad.state().await.unwrap(), None);
 }

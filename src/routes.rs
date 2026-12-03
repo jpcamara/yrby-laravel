@@ -2,11 +2,10 @@
 //! guarded by one policy method.
 
 use laravel::auth::{Ability, Authenticatable, Authenticated};
-use laravel::container::Inject;
 use laravel::prelude::*;
 use laravel::routing::{Bound, Route, RouteModel};
 
-use crate::{Collaborative, Yrby};
+use crate::Collaborative;
 
 /// Adds [`document`](DocumentRoutes::document) to the router.
 pub trait DocumentRoutes {
@@ -31,12 +30,9 @@ impl DocumentRoutes for Router {
     {
         self.post(
             uri,
-            move |user: Authenticated<U>,
-                  Bound(record): Bound<M>,
-                  yrby: Inject<Yrby>,
-                  request: Request| async move {
+            move |user: Authenticated<U>, Bound(record): Bound<M>, request: Request| async move {
                 user.authorize(ability, &record).await?;
-                yrby.sync_for(&record, name, &request).await
+                record.document(name).sync(&request).await
             },
         )
     }

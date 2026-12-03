@@ -25,7 +25,7 @@ Open http://localhost:8000 in two windows and type in either.
 
 | File | Lines | What it is |
 |---|---|---|
-| [`src/main.rs`](src/main.rs) | 30 | The app: the provider, the page's route, the document's route |
+| [`src/main.rs`](src/main.rs) | 29 | The app: the provider, the page's route, the document's route |
 | [`resources/js/pad.js`](resources/js/pad.js) | 29 | Opens the document and hands it to Tiptap |
 | [`resources/views/pad.html`](resources/views/pad.html) | 21 | The page |
 | [`.env.example`](.env.example) | 14 | SQLite, and Reverb turned on |
@@ -36,8 +36,8 @@ The lines that are yrby's:
 // src/main.rs
 providers.add(YrbyServiceProvider);
 
-route.post("/pad", |yrby: Inject<Yrby>, request: Request| async move {
-    yrby.sync("pad", &request).await
+route.post("/pad", |request: Request| async move {
+    yrby_laravel::document("pad").sync(&request).await
 });
 ```
 
@@ -61,7 +61,7 @@ const { doc, provider } = openDocument("/pad", { user });
   signed-in user and asks a policy first. `route.document(...)` in the demo
   does that in one line.
 - **A document per record.** There is one document, named in the route. The
-  demo ties a document to each post with `yrby.sync_for(&post, "body", ...)`.
+  demo ties a document to each post with `post.document("body")`.
 - **A build setup.** `.npmrc` is there only because the browser package
   isn't on npm yet: it makes `npm install` copy the package from this
   repository the way a published one would be installed.

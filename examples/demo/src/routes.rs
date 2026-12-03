@@ -15,6 +15,7 @@ pub fn web(route: &mut Router) {
     route.get("/", posts::index);
     route.get("/posts/{post}", posts::show);
     route.get("/posts/{post}/react", posts::show_react);
+    route.get("/posts/{post}/vue", posts::show_vue);
     // A post's documents, at /yrby/post/{post}/{name}. This line is all the
     // wiring they need. Every change comes through here, and so does every
     // request to listen, so each is checked against the session and the

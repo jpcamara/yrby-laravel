@@ -5,11 +5,14 @@ Collaborative documents for [Laravel Rust](https://laravel.com/rust), built on
 [Yjs](https://yjs.dev) document, every change is stored in your app's database
 before anyone else sees it, and Reverb carries it to the other editors.
 
+> [!WARNING]
+> yrby-laravel is currently in beta. Releases before 1.0 may include breaking changes to APIs and configuration.
+
 A document is a route in your app, guarded the way you guard any route: with
 the session and a policy. Every change goes through that check, and there
 are no tokens to issue or expire. Once the package is installed, a model is
 two lines on the server, whatever documents it has, and each document is
-one tag in the page. There is no channel to register and no Echo to set up:
+one line in the page. There is no channel to register and no Echo to set up:
 
 ```rust
 impl Collaborative for Post {}        // the model
@@ -17,18 +20,19 @@ route.documents(PostPolicy::edit);    // who may edit a post's documents
 ```
 
 ```rust
-view("post", data! { body => post.document("body") })   // the page's handler
+inertia::render("Post", props! { body => post.document("body") })   // the page's handler
 ```
 
-```html
-{{ yrby_document(body) }}
+```js
+const { document } = useDocument(body);   // the page, in React or Vue
 ```
 
-In a React page the tag is `useDocument(body)`. Nobody writes a URL.
+A template page has a tag instead: `{{ yrby_document(body) }}`. Nobody
+writes a URL.
 
-Experimental. Laravel Rust is in beta, and this depends on `yrby-core` from a
-branch of yrby ([jpcamara/yrby#166](https://github.com/jpcamara/yrby/pull/166))
-until that crate is published.
+Laravel Rust is in beta too, and this depends on `yrby-core` from a branch of
+yrby ([jpcamara/yrby#166](https://github.com/jpcamara/yrby/pull/166)) until
+that crate is published.
 
 ## Using it
 
@@ -259,10 +263,142 @@ That brings `laravel-echo` and `pusher-js` with it. You don't set either
 up: the document's route tells the page where your Reverb server is, and the
 package connects to it.
 
-#### A tag in the page
+#### In a React page
 
-Pass the document to the view, and `yrby_document` writes its tag where the
-editor goes:
+`laravel new` gives you Inertia and React, so this is the page most apps
+have. Pass the document as a prop, and it arrives as its URL, which is what
+`useDocument` takes:
+
+```rust
+// the page's handler
+inertia::render("Post", props! { body => post.document("body"), user_name => &user.name })
+```
+
+`useDocument` is a hook like Echo's `useEcho`. It opens the document when a
+component mounts and closes it when the component leaves, sends each change
+to the route, and tells everyone else who this person is. It gives back a
+Yjs document, so any editor with a Yjs binding works. This page binds a
+[Tiptap](https://tiptap.dev) editor:
+
+```tsx
+// resources/js/pages/Post.tsx
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCaret from '@tiptap/extension-collaboration-caret';
+import { EditorContent, useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import type { OpenDocument } from 'yrby-laravel';
+import { useDocument } from 'yrby-laravel/react';
+
+type User = { name: string; color: string };
+
+export default function Post({ body, userName }: { body: string; userName: string }) {
+    const user = { name: userName, color: '#2563eb' };
+    const { document, refused } = useDocument(body, { user });
+
+    // `document` is null until it has caught up with the server.
+    return document && <Editor document={document} user={user} editable={!refused} />;
+}
+
+function Editor({ document, user, editable }: { document: OpenDocument; user: User; editable: boolean }) {
+    const editor = useEditor(
+        {
+            editable,
+            extensions: [
+                // The document keeps its own history, so Tiptap's undo is turned off.
+                StarterKit.configure({ undoRedo: false }),
+                Collaboration.configure({ document: document.doc }),
+                CollaborationCaret.configure({ provider: document.provider, user }),
+            ],
+        },
+        [document],
+    );
+    return <EditorContent editor={editor} />;
+}
+```
+
+- **`document`** is what `openDocument` gives back (see the table below),
+  once the document has caught up with the server. Waiting keeps an editor
+  from adding its own empty first paragraph on top of the stored one.
+- **`refused`** is the HTTP status if the app refused the document: `401`
+  for someone signed out, `403` for someone not allowed, `419` when the
+  session expired. Otherwise it is `null`.
+- **`user`** is who this person is, for everyone else's carets.
+
+This was tried in an app made from Laravel's skeleton
+([laravel/rust](https://github.com/laravel/rust)): with steps 1 to 6 and
+this one file, two people edited a post together in real browsers, saw
+each other's carets, kept syncing after the component was remounted, and
+got the text back from the database after a reload.
+
+#### In a Vue page
+
+The handler is the same, and so is the hook, from `yrby-laravel/vue`:
+
+```vue
+<!-- resources/js/pages/Post.vue -->
+<script setup lang="ts">
+import { useDocument } from 'yrby-laravel/vue';
+import Editor from '../components/Editor.vue';
+
+const props = defineProps<{ body: string; userName: string }>();
+
+const user = { name: props.userName, color: '#2563eb' };
+const { document, refused } = useDocument(() => props.body, { user });
+</script>
+
+<template>
+    <!-- `document` is null until it has caught up with the server. -->
+    <Editor v-if="document" :document="document" :user="user" :editable="!refused" />
+</template>
+```
+
+```vue
+<!-- resources/js/components/Editor.vue -->
+<script setup lang="ts">
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCaret from '@tiptap/extension-collaboration-caret';
+import StarterKit from '@tiptap/starter-kit';
+import { EditorContent, useEditor } from '@tiptap/vue-3';
+import { watch } from 'vue';
+import type { OpenDocument } from 'yrby-laravel';
+
+const props = defineProps<{
+    document: OpenDocument;
+    user: { name: string; color: string };
+    editable: boolean;
+}>();
+
+const editor = useEditor({
+    editable: props.editable,
+    extensions: [
+        // The document keeps its own history, so Tiptap's undo is turned off.
+        StarterKit.configure({ undoRedo: false }),
+        Collaboration.configure({ document: props.document.doc }),
+        CollaborationCaret.configure({ provider: props.document.provider, user: props.user }),
+    ],
+});
+watch(() => props.editable, (editable) => editor.value?.setEditable(editable));
+</script>
+
+<template>
+    <EditorContent :editor="editor" />
+</template>
+```
+
+- **`document` and `refused` are refs,** holding what the React hook's
+  fields hold.
+- **Pass the URL as a getter,** `() => props.body`, and the document is
+  reopened when the prop changes. A plain string or a ref works too.
+- **`document` is a shallow ref,** so Vue doesn't wrap the Yjs document in a
+  proxy, which breaks it. Keep it out of `reactive()` and `ref()` for the
+  same reason.
+- **It needs Vue 3.3 or later.**
+
+#### In a template page
+
+A page that is a template has no component to call a hook from, so it has
+a tag. Pass the document to the view, and `yrby_document` writes the tag
+where the editor goes:
 
 ```rust
 // the page's handler
@@ -338,76 +474,10 @@ document.addEventListener("yrby:synced", ({ target, detail }) => {
 - **It is the same element as in yrby's Rails client,** with `src` where
   Rails has a signed `grant`.
 
-#### In a new Laravel Rust app (React)
+#### Without a hook or a tag
 
-`laravel new` gives you Inertia and React. Pass the document as a prop, and
-it arrives as its URL, which is what `useDocument` takes:
-
-```rust
-// the page's handler
-inertia::render("Post", props! { body => post.document("body"), user_name => &user.name })
-```
-
-`useDocument` opens the document
-when a component mounts and closes it when the component leaves, sends each
-change to the route, and tells everyone else who this person is. It gives
-back a Yjs document, so any editor with a Yjs binding works. This page binds
-a [Tiptap](https://tiptap.dev) editor:
-
-```tsx
-// resources/js/pages/Post.tsx
-import Collaboration from '@tiptap/extension-collaboration';
-import CollaborationCaret from '@tiptap/extension-collaboration-caret';
-import { EditorContent, useEditor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
-import type { OpenDocument } from 'yrby-laravel';
-import { useDocument } from 'yrby-laravel/react';
-
-type User = { name: string; color: string };
-
-export default function Post({ body, userName }: { body: string; userName: string }) {
-    const user = { name: userName, color: '#2563eb' };
-    const { document, refused } = useDocument(body, { user });
-
-    // `document` is null until it has caught up with the server.
-    return document && <Editor document={document} user={user} editable={!refused} />;
-}
-
-function Editor({ document, user, editable }: { document: OpenDocument; user: User; editable: boolean }) {
-    const editor = useEditor(
-        {
-            editable,
-            extensions: [
-                // The document keeps its own history, so Tiptap's undo is turned off.
-                StarterKit.configure({ undoRedo: false }),
-                Collaboration.configure({ document: document.doc }),
-                CollaborationCaret.configure({ provider: document.provider, user }),
-            ],
-        },
-        [document],
-    );
-    return <EditorContent editor={editor} />;
-}
-```
-
-- **`document`** is what `openDocument` gives back (see the table below),
-  once the document has caught up with the server. Waiting keeps an editor
-  from adding its own empty first paragraph on top of the stored one.
-- **`refused`** is the HTTP status if the app refused the document: `401`
-  for someone signed out, `403` for someone not allowed, `419` when the
-  session expired. Otherwise it is `null`.
-- **`user`** is who this person is, for everyone else's carets.
-
-This was tried in an app made from Laravel's skeleton
-([laravel/rust](https://github.com/laravel/rust)): with steps 1 to 6 and
-this one file, two people edited a post together in real browsers, saw
-each other's carets, kept syncing after the component was remounted, and
-got the text back from the database after a reload.
-
-#### Without React
-
-`openDocument` is what the element and `useDocument` both call. Use it
-directly when you want the document without either:
+`openDocument` is what the hooks and the tag all call. Use it directly when
+you want the document without them:
 
 ```js
 import { Editor } from "@tiptap/core";
@@ -703,7 +773,7 @@ The same things, said the Laravel way:
 |---|---|
 | `rails generate yrby:install` | `providers.add(YrbyServiceProvider)`, once |
 | `<%= collaborative_document_tag @post, :body %>` | `{{ yrby_document(body) }}`, with `post.document("body")` passed to the view as `body` |
-| `import "yrby-client/element"` and a `yrby:synced` listener | `import "yrby-laravel/element"` and the same listener. In React, `useDocument(body)` |
+| `import "yrby-client/element"` and a `yrby:synced` listener | `useDocument(body)` in React or Vue. In a template page, `import "yrby-laravel/element"` and the same listener |
 | Nothing per model: the tag's grant names the record | `route.documents(PostPolicy::edit)`, once per model |
 | `include Y::Collaborative` | `impl Collaborative for Post {}` |
 | `has_collaborative_document :body, encrypted: true` | `DocumentOptions::new("body").encrypted()` in the model's `DOCUMENTS` |
@@ -749,7 +819,8 @@ post, with `post.document("body").edit`. It appears in every open editor.
 
 The post's page uses a `<yrby-document>` tag. `/posts/1/react` is the same
 editor as a React component using `useDocument`, the way a page is written
-in an app made with `laravel new`.
+in an app made with `laravel new`, and `/posts/1/vue` is it as a Vue
+component.
 
 The "Read" link, `/posts/1/read`, is the post as a page to read: the server
 renders the document to HTML and plain text, with no editor and no
@@ -766,9 +837,9 @@ Her next keystroke is refused and her page says so.
   - a guest is sent to the login page, and lands on the post after signing in;
   - two people see each other's typing, carets and names;
   - a change the server makes with `edit` appears in both editors;
-  - a page with a `<yrby-document>` tag and a React page using
-    `useDocument` sync with each other, and the React one keeps syncing
-    after its component is remounted;
+  - a page with a `<yrby-document>` tag, a React page and a Vue page, each
+    using its `useDocument`, sync with each other, and the React and Vue
+    ones keep syncing after their components are remounted;
   - taking the tag out of the page removes its editor;
   - the page the server renders for a post has the same HTML the Tiptap
     editor gives for it, and its plain text;

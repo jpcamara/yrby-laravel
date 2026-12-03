@@ -110,6 +110,28 @@ await run(`people edit a post together in the browser (${BACKEND}, Reverb)`, asy
   await waitFor("and still sends them", async () => (await editorText(plain)).includes("Still here."));
   await react.close();
 
+  // And as a Vue component, with the Vue useDocument. Ada opens the same
+  // post there, and Grace still has it in the plain page.
+  const vue = await ada.context().newPage();
+  vue.on("pageerror", (error) => errors.push(`Ada's Vue page: ${error.message}`));
+  await vue.goto(`${APP}/posts/3/vue`);
+  const soFar = await editorText(plain);
+  await waitFor("the Vue page opens the document with useDocument, and has its text",
+    async () => (await status(vue)) === "synced" && (await editorText(vue)) === soFar);
+  await typeInto(vue, " From Vue.");
+  await waitFor("Grace sees what Ada types in the Vue page", async () => (await editorText(plain)) === `${soFar} From Vue.`);
+  await waitFor("and Ada's caret, labelled with her name", async () =>
+    (await plain.locator("#editor .collaboration-carets__label").allTextContents()).includes("Ada"));
+  // Remounting the component closes the document and opens it again.
+  await vue.click("#remount");
+  await waitFor("after a remount the Vue page has the text again",
+    async () => (await status(vue)) === "synced" && (await editorText(vue)) === `${soFar} From Vue.`);
+  await typeInto(plain, " And back again.");
+  await waitFor("and still receives changes", async () => (await editorText(vue)) === `${soFar} From Vue. And back again.`);
+  await typeInto(vue, " Still here too.");
+  await waitFor("and still sends them", async () => (await editorText(plain)).includes("Still here too."));
+  await vue.close();
+
   // The server reads the document too: `posts::read` renders it with
   // `ProseMirror::tiptap()`, with no editor and no JavaScript. Grace adds
   // some formatting, and the page the server renders has the same HTML her

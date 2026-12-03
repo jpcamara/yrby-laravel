@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild resources/js/editor.js resources/js/react.jsx --bundle --format=esm --target=es2022 --jsx=automatic --alias:yjs=./node_modules/yjs --alias:y-protocols=./node_modules/y-protocols --alias:lib0=./node_modules/lib0 --alias:yrby-client=./node_modules/yrby-client --alias:react=./node_modules/react --alias:react-dom=./node_modules/react-dom --alias:laravel-echo=./node_modules/laravel-echo --alias:pusher-js=./node_modules/pusher-js --outdir=public/build --log-level=warning"
+    "build": "node build.mjs"
   },
   "dependencies": {
     "@tiptap/core": "^3.35.1",
@@ -12,11 +12,13 @@
     "@tiptap/pm": "^3.35.1",
     "@tiptap/react": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
+    "@tiptap/vue-3": "^3.35.1",
     "@tiptap/y-tiptap": "^3.3.1",
     "laravel-echo": "^2.6.3",
     "pusher-js": "^8.6.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
+    "vue": "^3.5.47",
     "y-protocols": "^1.0.5",
     "yjs": "^13.6.0",
     "yrby-client": "^0.7.1",

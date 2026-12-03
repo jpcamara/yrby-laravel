@@ -58,6 +58,20 @@ pub async fn show_react(user: Authenticated<User>, post: Post) -> laravel::Resul
     ))
 }
 
+/// `GET /posts/{post}/vue`: the same editor as a Vue component.
+pub async fn show_vue(user: Authenticated<User>, post: Post) -> laravel::Result<View> {
+    user.authorize(PostPolicy::edit, &post).await?;
+    Ok(view(
+        "post_vue",
+        data! {
+            title => &post.title,
+            name => &user.name,
+            // To the page this is the document's URL, for `useDocument`.
+            body => post.document("body"),
+        },
+    ))
+}
+
 /// `GET /posts/{post}/read`: the post as a page to read, with no editor and
 /// no JavaScript. The server turns the stored document into the HTML the
 /// Tiptap editor would give for it, and into plain text for a preview.

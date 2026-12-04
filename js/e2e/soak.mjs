@@ -25,11 +25,12 @@
 // the document again, so what is stored never changes: if the app's memory
 // climbs then, it is leaking.
 import { execFileSync } from "node:child_process";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import Echo from "laravel-echo";
 import Pusher from "pusher-js";
 import * as Y from "yjs";
 import { openDocument } from "../dist/index.js";
-import { BACKEND, COMPACT_EVERY, Tab, documentId, sql, startApp } from "./app.mjs";
+import { BACKEND, COMPACT_EVERY, Tab, documentId, exec, sql, startApp } from "./app.mjs";
 import { check, logOf, pidOf, run, sleep, waitFor } from "./harness.mjs";
 
 const CLIENTS = Number(process.env.SOAK_CLIENTS || 20);
@@ -40,8 +41,10 @@ const MAX_CHARS = Number(process.env.SOAK_MAX_CHARS || 0);
 const PRELOAD = Number(process.env.SOAK_PRELOAD || 0);
 const STEADY = !!process.env.SOAK_STEADY;
 const READS = !!process.env.SOAK_READS;
-// Team 1's posts. Ada and Grace may edit both.
+// Team 1's posts, which Ada and Grace may edit: the two the demo seeds, and
+// more of them with SOAK_POSTS, to spread the clients over more documents.
 const POSTS = [1, 3];
+const EXTRA_POSTS = Math.max(0, Number(process.env.SOAK_POSTS || 2) - 2);
 const PEOPLE = ["ada@example.com", "grace@example.com"];
 
 // A small seeded generator, so a run's choices can be repeated.
@@ -279,6 +282,17 @@ const spread = (values) =>
 
 // --- run ---------------------------------------------------------------------
 await startApp();
+for (let i = 0; i < EXTRA_POSTS; i++) {
+  exec(`INSERT INTO posts (team_id, title, created_at, updated_at) VALUES (1, 'Soak ${i + 1}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`);
+  POSTS.push(4 + i);
+}
+// Every client lives in this one process. When it falls behind, the times
+// below measure this script and not the app, so watch how late its own
+// event loop runs.
+const lag = monitorEventLoopDelay({ resolution: 10 });
+lag.enable();
+// A reading includes the monitor's own 10 ms interval.
+const late = (histogram, p) => Math.max(0, histogram.percentile(p) / 1e6 - 10);
 
 await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (${BACKEND}, Reverb)`, async () => {
   console.log(`soak: ${CLIENTS} clients, ${SECONDS}s, ${RATE} changes/s each, seed ${SEED}, compaction every ${COMPACT_EVERY}`);
@@ -310,14 +324,18 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
     const sizes = POSTS.map((post) => {
       const one = clients.find((client) => client.post === post && !client.offline);
       return one ? `${(text(one).length / 1000).toFixed(0)}k` : "?";
-    });
+    }).slice(0, 4);
     console.log(`  ${String(elapsed).padStart(4)}s  ${(recent.length / 15).toFixed(0)} req/s  p50 ${percentile(recent, 0.5).toFixed(0)}ms  p95 ${percentile(recent, 0.95).toFixed(0)}ms  ` +
       `docs ${sizes.join(" ")} chars  app ${rss("app").toFixed(0)} MB ${ps("app", "%cpu").toFixed(0)}% cpu  reverb ${rss("reverb").toFixed(0)} MB  ` +
-      `refused ${JSON.stringify(http.refused)}`);
+      `this script late by ${late(lag, 99).toFixed(0)}ms  refused ${JSON.stringify(http.refused)}`);
+    lag.reset();
   }, 15_000);
+  const whole = monitorEventLoopDelay({ resolution: 10 });
+  whole.enable();
 
   await Promise.all([...clients.map((client) => type(client, until)), replace(until), ...(READS ? [] : [review(until)])]);
   clearInterval(progress);
+  whole.disable();
   const typed = (performance.now() - started) / 1000;
 
   // Everyone back online, and wait for it all to settle.
@@ -394,6 +412,8 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
   console.log(`  a request:              ${spread(http.ms)}`);
   console.log(`  seen by someone else:   ${spread(latency.relay)}`);
   console.log(`  acknowledged (stored):  ${spread(latency.ack)}`);
+  const behind = late(whole, 99);
+  console.log(`  this script's own event loop: ${late(whole, 50).toFixed(0)}ms late at the median, ${behind.toFixed(0)}ms at the 99th percentile${behind > 40 ? ". It was the bottleneck: the times above are the test's, not the app's" : ""}`);
   for (const name of ["app", "reverb"]) {
     const samples = memory[name].filter(Number.isFinite);
     if (!samples.length) continue;

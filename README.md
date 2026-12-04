@@ -62,6 +62,10 @@ If you don't already have the `reverb` feature on `laravel-rust` you'll need
 to add it, since that's how changes get to other people. yrby-laravel itself
 works with PostgreSQL, MySQL, MariaDB and SQLite.
 
+If you're on SQLite, add `journal_mode=wal` to your `DATABASE_URL`. Every
+change to a document is a write, and under load the slowest requests were
+about ten times slower with SQLite's default journal in my testing.
+
 ### 2. Turn on Reverb
 
 A new app's `.env` already has these lines, but with

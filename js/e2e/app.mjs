@@ -27,7 +27,8 @@ const PG_URL = process.env.PG_URL || "postgres://yrby@127.0.0.1:55433";
 const MYSQL_URL = new URL(process.env.MYSQL_URL || "mysql://root@127.0.0.1:3306");
 const DATABASE = `yrby_laravel_e2e_${process.pid}`;
 const DATABASE_URL = {
-  sqlite: `sqlite://${SQLITE}?mode=rwc`,
+  // E2E_SQLITE adds settings to the URL, such as journal_mode=wal&synchronous=normal.
+  sqlite: `sqlite://${SQLITE}?mode=rwc${process.env.E2E_SQLITE ? `&${process.env.E2E_SQLITE}` : ""}`,
   postgres: `${PG_URL}/${DATABASE}`,
   mysql: `${MYSQL_URL.href.replace(/\/$/, "")}/${DATABASE}`,
   mariadb: `${MYSQL_URL.href.replace(/^mysql:/, "mariadb:").replace(/\/$/, "")}/${DATABASE}`,

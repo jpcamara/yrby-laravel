@@ -6,7 +6,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use laravel::db::{self, col, values};
+use laravel::db::{self, Driver, col, values};
 use laravel::{crypt, task};
 use yrby_core::compaction::{self, Compaction};
 use yrby_core::store::{DocumentStore, StoreError};
@@ -263,18 +263,35 @@ impl DatabaseStore {
     /// with appends: a row that lands mid-compaction is not read, so it
     /// survives and compacts next time.
     pub async fn compact(&self, document_id: i64) -> Result<(), StoreError> {
-        db::transaction(async |_| {
-            // Serialize racing compactions on the document row. SQLite has no
-            // row locks; its single writer serializes the transactions instead.
-            // The id comes back with the snapshot so that a missing row and
-            // a row with no snapshot yet stay apart.
-            let Some((key, state)) = db::table(DOCUMENTS)
-                .filter(col("id").eq(document_id))
-                .lock_for_update()
-                .select(["key", "state"])
-                .first::<(String, Option<Vec<u8>>)>()
-                .await?
-            else {
+        self.compact_from(document_id, 1).await
+    }
+
+    /// Fold the tail into the snapshot if it holds `at_least` rows by the
+    /// time this compaction has the document to itself.
+    async fn compact_from(&self, document_id: i64, at_least: usize) -> Result<(), StoreError> {
+        db::transaction(async |tx| {
+            // One compaction of a document at a time. The others wait here.
+            let key = if matches!(tx.driver(), Driver::Sqlite) {
+                // SQLite has no row locks, and a transaction that starts by
+                // reading can't count on writing later: if another writes
+                // first, SQLite refuses the second outright. A write that
+                // changes nothing takes the write lock now, so compactions
+                // queue up for it and none is thrown away after its merge.
+                db::query!("UPDATE y_documents SET id = id WHERE id = {document_id}")
+                    .update()
+                    .await?;
+                db::table(DOCUMENTS)
+                    .filter(col("id").eq(document_id))
+                    .value::<String>("key")
+                    .await?
+            } else {
+                db::table(DOCUMENTS)
+                    .filter(col("id").eq(document_id))
+                    .lock_for_update()
+                    .value::<String>("key")
+                    .await?
+            };
+            let Some(key) = key else {
                 return Ok(());
             };
             let rows: Vec<(i64, Vec<u8>)> = db::table(UPDATES)
@@ -283,9 +300,19 @@ impl DatabaseStore {
                 .select(["id", "payload"])
                 .get()
                 .await?;
-            if rows.is_empty() {
+            // Appends that crossed the threshold while another was
+            // compacting arrive here one at a time, and find the tail
+            // already folded. The snapshot hasn't been read yet, so each of
+            // them costs a few small rows and not the whole document.
+            if rows.len() < at_least.max(1) {
                 return Ok(());
             }
+            let state = db::table(DOCUMENTS)
+                .filter(col("id").eq(document_id))
+                .value::<Option<Vec<u8>>>("state")
+                .await?
+                .flatten();
+            tracing::debug!(document_id, rows = rows.len(), "[yrby] compacting");
             let encrypt = self.encrypt;
             // Decrypting, merging and encrypting are CPU work, so they run on
             // the blocking pool. Laravel's spawn_blocking carries the app
@@ -373,7 +400,8 @@ impl DocumentStore for DatabaseStore {
             // The update is already durable, so the append has succeeded. A
             // failed compaction only leaves the tail longer; the next append
             // over the threshold tries again.
-            if let Err(error) = self.compact(id).await {
+            let due = usize::try_from(self.compact_every.unsigned_abs()).unwrap_or(usize::MAX);
+            if let Err(error) = self.compact_from(id, due).await {
                 tracing::warn!(key, %error, "[yrby] compaction failed; will retry on a later append");
             }
         }

@@ -27,6 +27,10 @@ postgres = ["laravel-rust/database-postgres"]
 mysql = ["laravel-rust/database-mysql"]
 sqlite = ["laravel-rust/database-sqlite"]
 
+# docs.rs builds this crate alone, so it gets a driver there.
+[package.metadata.docs.rs]
+features = ["sqlite"]
+
 [dependencies]
 laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }
 # yrby's sync and storage rules.

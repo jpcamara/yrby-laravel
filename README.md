@@ -36,9 +36,9 @@ If your pages are templates and not React or Vue, there's a tag for that:
 You can try it at [yrby.dev/laravel](https://yrby.dev/laravel). That page is
 served by a Laravel Rust app using this package.
 
-It isn't on crates.io or npm yet. Until it is, it installs from this
-repository and takes `yrby-core` from
-[yrby's](https://github.com/jpcamara/yrby).
+The crate is on [crates.io](https://crates.io/crates/yrby-laravel). The
+browser package isn't on npm yet; step 5 shows how to install it from this
+repository until it is.
 
 ## Getting started
 
@@ -56,7 +56,7 @@ SQLite all work.
 # Cargo.toml
 [dependencies]
 laravel-rust = { version = "0.1", features = ["database-postgres", "reverb"] }
-yrby-laravel = { git = "https://github.com/jpcamara/yrby-laravel" }
+yrby-laravel = "0.1"
 ```
 
 ### 2. Turn on Reverb

@@ -2326,8 +2326,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "lexical-yjs-html"
-version = "0.2.1"
-source = "git+https://github.com/jpcamara/yrby?branch=main#3b091c9a7ea6693b57f07c178f8056a9c105b123"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "30150b4aedb7464dfc4e902004f2f3f28c09a6569c265690ddc8160d1dd98634"
 dependencies = [
  "serde_json",
  "yjs-html-core",
@@ -2742,8 +2743,9 @@ dependencies = [
 
 [[package]]
 name = "prosemirror-yjs-html"
-version = "0.2.1"
-source = "git+https://github.com/jpcamara/yrby?branch=main#3b091c9a7ea6693b57f07c178f8056a9c105b123"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e1164caf4f714f76cd15bc91605a26b0e4d7dafd8285bb62304dd10b2d2596c"
 dependencies = [
  "serde_json",
  "yjs-html-core",
@@ -4365,8 +4367,9 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "yjs-html-core"
-version = "0.2.1"
-source = "git+https://github.com/jpcamara/yrby?branch=main#3b091c9a7ea6693b57f07c178f8056a9c105b123"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca5fd182b50a70798214c86bc753b222e21d3e2eba581787fc6c20efeeaf8b67"
 dependencies = [
  "serde_json",
  "yrs",
@@ -4398,7 +4401,8 @@ dependencies = [
 [[package]]
 name = "yrby-core"
 version = "0.1.0"
-source = "git+https://github.com/jpcamara/yrby?branch=main#3b091c9a7ea6693b57f07c178f8056a9c105b123"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "290953f8273ae5cb15016fad1fad9f74c50314277aba185b2a907297cb59361d"
 dependencies = [
  "async-trait",
  "base64 0.23.1",

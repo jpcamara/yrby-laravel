@@ -12,8 +12,6 @@ keywords = ["laravel", "yjs", "crdt", "collaboration", "reverb"]
 categories = ["web-programming"]
 # The browser package, the docs and CI stay in the repository.
 exclude = ["js/", "docs/", ".github/"]
-# Not publishable until yrby-core is on crates.io.
-publish = false
 
 # The demo app in examples/demo builds on its own.
 [workspace]
@@ -31,13 +29,11 @@ sqlite = ["laravel-rust/database-sqlite"]
 
 [dependencies]
 laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }
-# yrby's sync and storage rules. From yrby's repository until yrby-core is
-# published.
-yrby-core = { git = "https://github.com/jpcamara/yrby", branch = "main", features = ["engine"] }
-# Turning a document into HTML and plain text. From yrby's repository until
-# the versions with the Tiptap and Lexxy presets are published.
-prosemirror-yjs-html = { git = "https://github.com/jpcamara/yrby", branch = "main" }
-lexical-yjs-html = { git = "https://github.com/jpcamara/yrby", branch = "main" }
+# yrby's sync and storage rules.
+yrby-core = { version = "0.1.0", features = ["engine"] }
+# Turning a document into HTML and plain text.
+prosemirror-yjs-html = "0.3.0"
+lexical-yjs-html = "0.3.0"
 async-trait = "0.1.92"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

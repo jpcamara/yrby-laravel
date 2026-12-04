@@ -289,10 +289,10 @@ impl DatabaseStore {
         }
         let rotated = log::rotate_partitions(self.rotate_lock_timeout).await;
         match &rotated {
-            // It got as far as waiting for a lock, so the log is this cluster's.
-            Ok(_) => self.remember(Tail::Log),
+            // It rotated, so the log is this cluster's.
+            Ok(true) => self.remember(Tail::Log),
             Err(error) if error.is::<OtherCluster>() => self.remember(Tail::ForeignLog),
-            Err(_) => {}
+            _ => {}
         }
         rotated.map_err(error)
     }
@@ -513,6 +513,8 @@ impl DatabaseStore {
     /// time this compaction has the document to itself.
     async fn compact_from(&self, document_id: i64, at_least: usize) -> Result<(), StoreError> {
         let tail = self.tail_kind().await?;
+        // Whether the log turned out to be this cluster's.
+        let ours = AtomicBool::new(false);
         let compacted = db::transaction(async |tx| {
             // One compaction of a document at a time. The others wait here.
             let key = match tx.driver() {
@@ -566,10 +568,11 @@ impl DatabaseStore {
                     .await?;
                 (rows, None)
             } else {
-                // Asked every time: what is folded is in this cluster's
-                // transaction ids, and read under a snapshot no rotation
-                // can fall behind.
+                // Asked every time: what is folded has to be in this
+                // cluster's transaction ids, and the transaction READ
+                // COMMITTED (see `NotReadCommitted`).
                 log::guard().await?;
+                ours.store(true, Ordering::Release);
                 log::compaction_rows(document_id).await?
             };
             // Appends that crossed the threshold while another was
@@ -627,14 +630,14 @@ impl DatabaseStore {
             Ok(())
         })
         .await;
-        if tail != Tail::Deleting {
-            match &compacted {
-                Err(error) if error.is::<OtherCluster>() => self.remember(Tail::ForeignLog),
-                // A compaction of a log that was another cluster's got past
-                // the check, so the log has been adopted.
-                Ok(()) if tail == Tail::ForeignLog => self.remember(Tail::Log),
-                _ => {}
+        match &compacted {
+            Err(error) if error.is::<OtherCluster>() => self.remember(Tail::ForeignLog),
+            // A log that was another cluster's got past the check, so it has
+            // been adopted.
+            _ if tail == Tail::ForeignLog && ours.load(Ordering::Acquire) => {
+                self.remember(Tail::Log);
             }
+            _ => {}
         }
         compacted.map_err(error)
     }

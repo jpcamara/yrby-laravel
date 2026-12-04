@@ -20,9 +20,10 @@
 //!   on, and a long transaction elsewhere can't make the log grow.
 //!
 //! Transaction ids belong to one cluster, so the log records the cluster's
-//! system identifier. In another cluster (after a dump and restore, a logical
-//! replication cutover or `pg_upgrade`) compaction and rotation fail with
-//! [`OtherCluster`] until [`adopt`] has run.
+//! system identifier. In a cluster with another one (after a dump and
+//! restore or a logical replication cutover, for example) compaction and
+//! rotation fail with [`OtherCluster`] until [`adopt`] has run. A physical
+//! replica or a failover keeps the identifier.
 //!
 //! [`DatabaseStore`](crate::DatabaseStore) finds out which table it has the
 //! first time it is used, and remembers. Without the migration, or on another

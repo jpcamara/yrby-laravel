@@ -67,7 +67,8 @@ async fn on_a_database(name: &str, log: bool, test: impl AsyncFnOnce()) {
     };
     let database = format!("yrby_laravel_log_{name}");
     let (server, _) = url.rsplit_once('/').expect("a database in the URL");
-    let admin = app_on(&url, false);
+    // Databases are created from the server's own, as Laravel does it.
+    let admin = app_on(&format!("{server}/postgres"), false);
     let run = async |statement: String| {
         admin
             .scope(async || {
@@ -642,6 +643,9 @@ async fn in_another_cluster_every_row_is_read_until_the_log_is_adopted() {
             tail("doc").await.is_empty(),
             "by its ids, every row is folded"
         );
+        // A compaction that finds no document has learnt nothing about the
+        // cluster.
+        store.compact(i64::MAX).await.unwrap();
         let state = store.load("doc").await.unwrap().unwrap();
         assert_eq!(
             text_of(&state),
@@ -937,6 +941,72 @@ async fn the_log_of_another_cluster_is_not_uninstalled() {
             .unwrap_err();
         assert!(refused.is::<OtherCluster>(), "{refused}");
         assert!(manual().insert_only_log().await.unwrap());
+    })
+    .await;
+}
+
+// An app's own tests use `refresh_database`, which runs a whole test in one
+// transaction that never commits. Every row then carries that transaction's
+// id, and a compaction never records its own transaction as folded, so the
+// tail only grows. Everything still reads, and a rotation carries it all.
+#[laravel::test]
+async fn in_a_test_that_is_one_transaction_nothing_folds_and_everything_reads() {
+    let Some(url) = server() else {
+        eprintln!("skipped: set YRBY_TEST_DATABASE_URL to a postgres:// URL");
+        return;
+    };
+    // `refresh_database` works on copies of the database it is given.
+    let (server, _) = url.rsplit_once('/').expect("a database in the URL");
+    let admin = app_on(&format!("{server}/postgres"), false);
+    admin
+        .scope(async || {
+            let exists = db::query!(
+                "SELECT count(*) FROM pg_database WHERE datname = 'yrby_laravel_log_refresh'"
+            )
+            .scalar::<i64>()
+            .await
+            .unwrap();
+            if exists != Some(1) {
+                db::query!("CREATE DATABASE yrby_laravel_log_refresh")
+                    .statement()
+                    .await
+                    .unwrap();
+            }
+        })
+        .await;
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("QUEUE_CONNECTION", "sync"),
+            ("BROADCAST_CONNECTION", "discard"),
+            ("DB_CONNECTION", "postgres"),
+        ])
+        .with_env("DATABASE_URL", format!("{server}/yrby_laravel_log_refresh"))
+        .with_providers(|providers| {
+            providers.add(YrbyServiceProvider);
+            providers.add(InsertOnlyLog);
+        })
+        .refresh_database()
+        .create();
+    app.scope(async || {
+        let store = DatabaseStore::default()
+            .compact_every(4)
+            .compact_percent(0)
+            .rotate_log_every(0);
+        assert!(store.insert_only_log().await.unwrap());
+        let (updates, expected) = typing(12, 21);
+        for update in &updates {
+            store.append("doc", update).await.unwrap();
+        }
+
+        assert!(folded("doc").await.is_some(), "compactions ran");
+        assert_eq!(tail("doc").await.len(), 12, "and folded nothing");
+        assert_eq!(loaded(&store, "doc").await, expected);
+        for _ in 0..2 {
+            assert!(store.rotate_log().await.unwrap());
+        }
+        assert_eq!(stored_rows().await, 12);
+        assert_eq!(loaded(&store, "doc").await, expected);
     })
     .await;
 }

@@ -11,6 +11,10 @@
 //   npm run soak
 //   SOAK_CLIENTS=40 SOAK_SECONDS=600 SOAK_RATE=5 E2E_RELEASE=1 npm run soak
 //   E2E_DB=postgres npm run soak
+//   E2E_DB=postgres E2E_INSERT_ONLY_LOG=1 npm run soak    # with the insert-only log
+//
+// With the log, YRBY_ROTATE_LOG_EVERY=500 (say) rotates it often enough for
+// a short run to see rotations. The app rotates every 4096 changes otherwise.
 //
 // SOAK_SEED repeats a run's choices (not its timing). SOAK_MAX_CHARS keeps
 // each document near that many characters, by deleting more once it is
@@ -30,7 +34,7 @@ import Echo from "laravel-echo";
 import Pusher from "pusher-js";
 import * as Y from "yjs";
 import { openDocument } from "../dist/index.js";
-import { BACKEND, COMPACT_EVERY, Tab, documentId, exec, sql, startApp } from "./app.mjs";
+import { BACKEND, COMPACT_EVERY, INSERT_ONLY_LOG, Tab, documentId, exec, sql, startApp, tailOf } from "./app.mjs";
 import { check, logOf, pidOf, run, sleep, waitFor } from "./harness.mjs";
 
 const CLIENTS = Number(process.env.SOAK_CLIENTS || 20);
@@ -273,7 +277,7 @@ const unhex = (hex) => (hex ? Uint8Array.from(Buffer.from(hex, "hex")) : null);
 function stored(post) {
   const doc = new Y.Doc();
   const [row] = sql(`SELECT ${HEX("state")} AS state FROM y_documents WHERE id = ${documentId(post)}`);
-  const tail = sql(`SELECT ${HEX("payload")} AS payload FROM y_document_updates WHERE document_id = ${documentId(post)} ORDER BY id`);
+  const tail = sql(`SELECT ${HEX("payload")} AS payload FROM ${tailOf(documentId(post))} ORDER BY id`);
   if (row?.state) Y.applyUpdate(doc, unhex(row.state));
   for (const { payload } of tail) Y.applyUpdate(doc, unhex(payload));
   const snapshot = row?.state ? row.state.length / 2 : 0;
@@ -304,7 +308,7 @@ lag.enable();
 // A reading includes the monitor's own 10 ms interval.
 const late = (histogram, p) => Math.max(0, histogram.percentile(p) / 1e6 - 10);
 
-await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (${BACKEND}, Reverb)`, async () => {
+await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (${BACKEND}${INSERT_ONLY_LOG ? " with the insert-only log" : ""}, Reverb)`, async () => {
   console.log(`soak: ${CLIENTS} clients, ${SECONDS}s, ${RATE} changes/s each, seed ${SEED}, compaction every ${COMPACT_EVERY}`);
   for (let i = 0; i < CLIENTS; i++) await join(POSTS[i % POSTS.length]);
   await waitFor("every client opens its document", () => clients.every(live), 30_000);
@@ -425,8 +429,20 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
   for (const line of sizes) console.log(`  ${line}`);
   if (BACKEND === "postgres") {
     // What the tables take on disk, dead rows included, before autovacuum gets to them.
-    const [disk] = sql("SELECT pg_total_relation_size('y_documents') AS documents, pg_total_relation_size('y_document_updates') AS updates");
-    console.log(`  on disk: y_documents ${(disk.documents / 1024 / 1024).toFixed(1)} MB, y_document_updates ${(disk.updates / 1024 / 1024).toFixed(1)} MB`);
+    // The insert-only log is two partitions, and the table over them holds nothing itself.
+    const updates = INSERT_ONLY_LOG
+      ? "pg_total_relation_size('y_document_updates_0') + pg_total_relation_size('y_document_updates_1')"
+      : "pg_total_relation_size('y_document_updates')";
+    const [disk] = sql(`SELECT pg_total_relation_size('y_documents') AS documents, ${updates} AS updates`);
+    // Dead rows as the statistics collector last counted them, so slightly behind.
+    const [dead] = sql("SELECT coalesce(sum(n_dead_tup), 0) AS rows FROM pg_stat_user_tables WHERE relname LIKE 'y\\_document\\_updates%'");
+    console.log(`  on disk: y_documents ${(disk.documents / 1024 / 1024).toFixed(1)} MB, y_document_updates ${(disk.updates / 1024 / 1024).toFixed(1)} MB with ${dead.rows} dead rows`);
+    if (INSERT_ONLY_LOG) {
+      const [log] = sql("SELECT (SELECT count(*) FROM y_document_updates) AS rows, (SELECT slot FROM y_document_updates_slot) AS slot");
+      // With RUST_LOG=info,yrby_laravel=debug the app says when it rotates.
+      const rotations = logOf("app").split("\n").filter((line) => line.includes("[yrby] rotated the log")).length;
+      console.log(`  insert-only log: ${log.rows} rows in it, folded or not, writing to partition ${log.slot}${rotations ? `, ${rotations} rotations` : ""}`);
+    }
   }
   console.log(`  a request:              ${spread(http.ms)}`);
   console.log(`  seen by someone else:   ${spread(latency.relay)}`);

@@ -83,6 +83,6 @@ the first visit.
   page can read and change the document. In a real app the route takes the
   signed-in user and asks a policy first. `route.documents(PostPolicy::edit)`
   in the demo does that in one line, for every document a post has.
-- **A build setup.** `.npmrc` is there only because the browser package
-  isn't on npm yet: it makes `npm install` copy the package from this
-  repository the way a published one would be installed.
+- **A build setup.** `.npmrc` is there only because this example uses the
+  browser package from this repository, not the one on npm: it makes
+  `npm install` copy it the way a published one would be installed.

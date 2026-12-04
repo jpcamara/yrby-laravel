@@ -36,9 +36,8 @@ If your pages are templates and not React or Vue, there's a tag for that:
 You can try it at [yrby.dev/laravel](https://yrby.dev/laravel). That page is
 served by a Laravel Rust app using this package.
 
-The crate is on [crates.io](https://crates.io/crates/yrby-laravel). The
-browser package isn't on npm yet; step 5 shows how to install it from this
-repository until it is.
+The crate is on [crates.io](https://crates.io/crates/yrby-laravel) and the
+browser package is on [npm](https://www.npmjs.com/package/yrby-laravel).
 
 ## Getting started
 
@@ -162,21 +161,12 @@ covers what the route checks and how to tighten it.
 
 ### 5. Put an editor on the page
 
-The browser package isn't on npm yet, so for now you build a tarball from
-this repository and install that, with
+Install the browser package, with
 [yrby-client](https://www.npmjs.com/package/yrby-client) beside it:
 
 ```sh
-git clone https://github.com/jpcamara/yrby-laravel
-(cd yrby-laravel/js && npm install && npm run build && npm pack)
-
-# in your app
-npm install ../yrby-laravel/js/yrby-laravel-0.1.0.tgz yrby-client
+npm install yrby-laravel yrby-client
 ```
-
-Install the tarball, not the folder. A linked folder pulls a second copy of
-Yjs into your bundle, and the editors stop syncing ("Yjs was already
-imported").
 
 It brings `laravel-echo` and `pusher-js` along, but you don't set either one
 up. The document's route tells the page where your Reverb server is, and the

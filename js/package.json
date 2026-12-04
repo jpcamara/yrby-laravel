@@ -3,6 +3,18 @@
   "version": "0.1.0",
   "description": "The browser side of yrby-laravel: collaborative Yjs documents for Laravel Rust over Reverb, with a React hook, a Vue composable and a page element",
   "license": "MIT",
+  "homepage": "https://yrby.dev/laravel",
+  "bugs": "https://github.com/jpcamara/yrby-laravel/issues",
+  "keywords": [
+    "laravel",
+    "laravel-rust",
+    "reverb",
+    "yjs",
+    "crdt",
+    "collaboration",
+    "react",
+    "vue"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jpcamara/yrby-laravel.git",
@@ -33,7 +45,6 @@
     "dist",
     "src"
   ],
-  "private": true,
   "scripts": {
     "build": "rm -rf dist && tsc",
     "e2e": "node --no-warnings e2e/sync.mjs",

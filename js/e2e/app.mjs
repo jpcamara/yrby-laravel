@@ -18,7 +18,8 @@ export const APP = `http://127.0.0.1:${HTTP_PORT}`;
 export const REVERB_KEY = "yrby-e2e-key";
 export const BACKEND = ["postgres", "mysql", "mariadb"].includes(process.env.E2E_DB) ? process.env.E2E_DB : "sqlite";
 const MYSQL = BACKEND === "mysql" || BACKEND === "mariadb";
-export const COMPACT_EVERY = 16;
+// Low, so the short suites reach a compaction. YRBY_COMPACT_EVERY sets another, such as the package's default of 64.
+export const COMPACT_EVERY = Number(process.env.YRBY_COMPACT_EVERY || 16);
 const scratch = mkdtempSync(path.join(tmpdir(), "yrby-laravel-"));
 const SQLITE = path.join(scratch, "e2e.sqlite");
 const PG_URL = process.env.PG_URL || "postgres://yrby@127.0.0.1:55433";
@@ -66,8 +67,11 @@ const env = {
   SERVER_PORT: String(HTTP_PORT),
 };
 
+// Room for a large document read back as hex.
+const BIG = 512 * 1024 * 1024;
+
 function psql(database, query) {
-  return execFileSync("psql", [`${PG_URL}/${database}`, "-At", "-c", query], { encoding: "utf8" });
+  return execFileSync("psql", [`${PG_URL}/${database}`, "-At", "-c", query], { encoding: "utf8", maxBuffer: BIG });
 }
 // The mysql client, against either server. Its batch output is tab-separated
 // with a header row.
@@ -75,7 +79,7 @@ function mysql(database, query) {
   const args = ["-h", MYSQL_URL.hostname, "-P", MYSQL_URL.port || "3306", "-u", decodeURIComponent(MYSQL_URL.username || "root")];
   if (MYSQL_URL.password) args.push(`-p${decodeURIComponent(MYSQL_URL.password)}`);
   if (database) args.push(database);
-  return execFileSync("mysql", [...args, "--batch", "-e", query], { encoding: "utf8" });
+  return execFileSync("mysql", [...args, "--batch", "-e", query], { encoding: "utf8", maxBuffer: BIG });
 }
 function mysqlRows(query) {
   const [header, ...lines] = mysql(DATABASE, query).trim().split("\n");
@@ -89,7 +93,7 @@ export const sql = (query) => {
   if (BACKEND === "postgres") return JSON.parse(psql(DATABASE, `SELECT coalesce(json_agg(t), '[]') FROM (${query}) t`));
   // The app writes to the same file on every request (its sessions live
   // there too), so wait for the lock, as `exec` does.
-  const out = execFileSync("sqlite3", ["-json", "-cmd", ".timeout 5000", SQLITE, query], { encoding: "utf8" }).trim();
+  const out = execFileSync("sqlite3", ["-json", "-cmd", ".timeout 5000", SQLITE, query], { encoding: "utf8", maxBuffer: BIG }).trim();
   return out ? JSON.parse(out) : [];
 };
 /** Run a statement that changes the app's database. */
@@ -106,12 +110,14 @@ export const documentId = (post) => `(SELECT id FROM y_documents WHERE ${KEY} = 
 /** Build the demo (and its page's JavaScript when `page` is set), then migrate, seed and start it. */
 export async function startApp({ page = false } = {}) {
   console.log("building examples/demo...");
-  execFileSync("cargo", ["build", "-q"], { cwd: app, stdio: "inherit", env: { ...process.env, CARGO_TARGET_DIR: TARGET } });
+  // E2E_RELEASE=1 builds with optimizations, for timing and load.
+  const release = !!process.env.E2E_RELEASE;
+  execFileSync("cargo", ["build", "-q", ...(release ? ["--release"] : [])], { cwd: app, stdio: "inherit", env: { ...process.env, CARGO_TARGET_DIR: TARGET } });
   if (page) {
     execFileSync("npm", ["install", "--silent"], { cwd: app, stdio: "inherit" });
     execFileSync("npm", ["run", "-s", "build"], { cwd: app, stdio: "inherit" });
   }
-  const binary = path.join(TARGET, "debug", "yrby-laravel-demo");
+  const binary = path.join(TARGET, release ? "release" : "debug", "yrby-laravel-demo");
   const run = (...args) => execFileSync(binary, args, { cwd: app, env: { ...process.env, ...env }, stdio: verbose ? "inherit" : "ignore" });
   if (BACKEND === "postgres") psql("postgres", `CREATE DATABASE ${DATABASE}`);
   if (MYSQL) mysql("", `CREATE DATABASE ${DATABASE}`);

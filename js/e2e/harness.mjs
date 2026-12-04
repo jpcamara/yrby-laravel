@@ -32,6 +32,9 @@ export function start(name, command, args, { env = {}, cwd } = {}) {
   processes.set(name, { child, log });
   return child;
 }
+/** A started process's id, and everything it has printed so far. */
+export const pidOf = (name) => processes.get(name)?.child.pid;
+export const logOf = (name) => processes.get(name)?.log.join("") ?? "";
 // SIGTERM, then wait. Resolves to how the process ended and how long it took.
 export async function stop(name) {
   const entry = processes.get(name);

@@ -941,6 +941,13 @@ the routes respond with, which document names are allowed, the
 `yrby_document` tag, Reverb's channel signatures, server edits, rendering,
 encryption, compaction and storage.
 
+`npm run soak` is the long one, and it isn't part of CI. It puts a few dozen
+clients on two documents for minutes at a time, typing, deleting, pasting,
+dropping offline and coming back, and leaving and being replaced, while the
+server edits the same documents. At the end everyone has to agree with each
+other and with what's in the database, and it reports latency and the app's
+memory along the way. The settings are at the top of `js/e2e/soak.mjs`.
+
 CI runs the end-to-end suites on SQLite and Postgres, and the Node suite on
 MySQL and MariaDB as well. So far I've only tested in Chromium, and only on
 `localhost` over plain HTTP.
@@ -992,6 +999,7 @@ npm run e2e:browser            # real browser pages (npx playwright install chro
 E2E_DB=postgres npm run e2e    # either one on Postgres at PG_URL
 E2E_DB=mysql npm run e2e       # or on MySQL at MYSQL_URL (E2E_DB=mariadb for MariaDB)
 LATENCY=1 npm run e2e          # also time keystrokes between two clients
+E2E_RELEASE=1 npm run soak     # a few minutes under load, with an optimized build
 ```
 
 ## Not done yet

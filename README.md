@@ -830,7 +830,9 @@ Some things to know before you turn it on:
 | Setting | Where | Default | What it does |
 |---|---|---|---|
 | `DocumentOptions::encrypted()` | the model | off | Encrypt one attribute's document at rest. See above. |
-| `YRBY_COMPACT_EVERY` | `.env` | `64` | How many changes a document collects before they're merged into its snapshot. |
+| `YRBY_COMPACT_EVERY` | `.env` | `64` | The fewest changes a document collects before they're merged into its snapshot. |
+| `YRBY_COMPACT_PERCENT` | `.env` | `10` | How large those changes have to be before they're merged, as a percentage of the snapshot. `0` merges every `YRBY_COMPACT_EVERY` changes whatever the document's size. |
+| `YRBY_COMPACT_AT_MOST` | `.env` | `1024` | The most changes a document collects before they're merged whatever their size. |
 | `YRBY_REVERB_URL` | `.env` | none | The URL browsers use for Reverb, if it's different from the one your app uses. For example behind a proxy or under a path, like `https://example.com/reverb`. |
 | `onRefused` | `openDocument` | none | Called with the HTTP status when the app refuses a request for the document. |
 | `headers` | `openDocument` | none | Extra headers on the requests to the document's route. |
@@ -839,6 +841,14 @@ Some things to know before you turn it on:
 
 `useDocument` takes the same options as `openDocument` except for
 `onRefused`, which it turns into the `refused` value it returns.
+
+The three compaction settings work together. Merging changes into the
+snapshot rewrites the whole snapshot, so doing it every 64 changes gets more
+expensive as a document grows. With the defaults, a document waits until its
+unmerged changes add up to a tenth of its snapshot's size, which keeps what
+gets rewritten in proportion to what was written. A small document still
+merges every 64 changes or so, and no document goes more than 1,024 changes
+without merging, since everyone who joins reads the unmerged ones.
 
 ## Coming from yrby's Rails gem
 

@@ -34,12 +34,12 @@ export default function Post({ body, userName }: { body: string; userName: strin
     const user = { name: userName, color: '#2563eb' };
     const { document, refused } = useDocument(body, { user });
 
-    // `document` is null until it has caught up with the server.
+    // `document` is null until it has synced.
     return document && <Editor document={document} user={user} editable={!refused} />;
 }
 ```
 
-If you've used Echo's `useEcho` it's the same idea: the hook opens the
+If you've used Echo's `useEcho`, this is the same idea. The hook opens the
 document on mount and closes it on unmount. `document.doc` is the `Y.Doc`,
 and `document.provider` is the provider that editor bindings ask for. With
 [Tiptap](https://tiptap.dev):
@@ -67,9 +67,9 @@ const { document, refused } = useDocument(() => props.body, { user });
 </template>
 ```
 
-`document` and `refused` are refs. `document` is a shallow ref, so don't put
-it in `reactive()` or `ref()`. Yjs documents break when Vue proxies them.
-You need Vue 3.3 or later.
+`document` and `refused` are refs. `document` is a shallow ref. Keep it out
+of `reactive()` and `ref()`, because Yjs documents break when Vue proxies
+them. You need Vue 3.3 or later.
 
 ## A template page
 
@@ -122,12 +122,11 @@ const { doc, awareness, provider, synced, close } = openDocument("/yrby/post/42/
 - Requests are same-origin, so your session cookie is sent with them. The
   CSRF token is added for you.
 - `laravel-echo` and `pusher-js` come along as dependencies, but you don't
-  configure them. The page finds out where Reverb is from the document's
-  route.
+  configure them. The page gets Reverb's address from the document's route.
 - React and Vue are optional peers. Install whichever one you use.
-- Yjs comes in with your editor's Yjs binding. Tiptap's collaboration
-  extension installs it, for instance. If you're not using an editor,
-  install `yjs` and `y-protocols` too.
+- Yjs is installed by your editor's Yjs binding (Tiptap's collaboration
+  extension, for instance). If you're not using an editor, install `yjs` and
+  `y-protocols` too.
 
 ## License
 

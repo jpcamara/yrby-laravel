@@ -114,6 +114,18 @@ export const exec = (statement) => {
 };
 // `key` is a reserved word in MySQL, so it is quoted the way each database wants.
 const KEY = MYSQL ? "`key`" : '"key"';
+/**
+ * Hold a REPEATABLE READ transaction open on the app's database until the
+ * script ends, the way a long report or a stuck session would. While it is
+ * open, PostgreSQL can't remove a row deleted after it began.
+ */
+export function holdTransaction() {
+  if (BACKEND !== "postgres") return false;
+  start("hold", "psql", [`${PG_URL}/${DATABASE}`, "-c",
+    "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM y_documents; SELECT pg_sleep(86400);"]);
+  return true;
+}
+
 export const documentId = (post) => `(SELECT id FROM y_documents WHERE ${KEY} = 'post/${post}/body')`;
 /**
  * A document's tail, to select from: its update rows. With the insert-only

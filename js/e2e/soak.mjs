@@ -34,7 +34,7 @@ import Echo from "laravel-echo";
 import Pusher from "pusher-js";
 import * as Y from "yjs";
 import { openDocument } from "../dist/index.js";
-import { BACKEND, COMPACT_EVERY, INSERT_ONLY_LOG, Tab, documentId, exec, sql, startApp, tailOf } from "./app.mjs";
+import { holdTransaction, BACKEND, COMPACT_EVERY, INSERT_ONLY_LOG, Tab, documentId, exec, sql, startApp, tailOf } from "./app.mjs";
 import { check, logOf, pidOf, run, sleep, waitFor } from "./harness.mjs";
 
 const CLIENTS = Number(process.env.SOAK_CLIENTS || 20);
@@ -43,6 +43,9 @@ const RATE = Number(process.env.SOAK_RATE || 4); // changes per client per secon
 const SEED = Number(process.env.SOAK_SEED || Date.now() % 1_000_000);
 const MAX_CHARS = Number(process.env.SOAK_MAX_CHARS || 0);
 const PRELOAD = Number(process.env.SOAK_PRELOAD || 0);
+// SOAK_HOLD=1 keeps a transaction open on Postgres for the whole run, so
+// rows deleted during it can't be cleaned up until it ends.
+const HOLD = !!process.env.SOAK_HOLD;
 const STEADY = !!process.env.SOAK_STEADY;
 const READS = !!process.env.SOAK_READS;
 // Team 1's posts, which Ada and Grace may edit: the two the demo seeds, and
@@ -338,6 +341,7 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
     await waitFor(`every document starts with ${PRELOAD} characters`, () => clients.every((client) => text(client).length === PRELOAD), 60_000);
   }
 
+  if (HOLD && holdTransaction()) console.log("holding a transaction open for the whole run");
   const started = performance.now();
   const until = started + SECONDS * 1000;
   const sampler = setInterval(() => {

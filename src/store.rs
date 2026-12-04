@@ -263,12 +263,18 @@ impl DatabaseStore {
     /// with appends: a row that lands mid-compaction is not read, so it
     /// survives and compacts next time.
     pub async fn compact(&self, document_id: i64) -> Result<(), StoreError> {
-        self.compact_from(document_id, 1).await
+        self.compact_from(document_id, 1, true).await
     }
 
     /// Fold the tail into the snapshot if it holds `at_least` rows by the
-    /// time this compaction has the document to itself.
-    async fn compact_from(&self, document_id: i64, at_least: usize) -> Result<(), StoreError> {
+    /// time this compaction has the document to itself. With `wait` false,
+    /// a compaction that finds another already running leaves it to it.
+    async fn compact_from(
+        &self,
+        document_id: i64,
+        at_least: usize,
+        wait: bool,
+    ) -> Result<(), StoreError> {
         db::transaction(async |tx| {
             // One compaction of a document at a time. The others wait here.
             let key = match tx.driver() {
@@ -292,9 +298,20 @@ impl DatabaseStore {
                 // its compaction. FOR NO KEY UPDATE keeps other compactions
                 // out and lets appends through: a compaction changes the
                 // snapshot, never the key.
-                Driver::Postgres => {
+                Driver::Postgres if wait => {
                     db::query!(
                         "SELECT key FROM y_documents WHERE id = {document_id} FOR NO KEY UPDATE"
+                    )
+                    .scalar::<String>()
+                    .await?
+                }
+                // An append that crosses the threshold while the document
+                // is compacting has nothing to wait for: its row is stored,
+                // and the tail will be folded by this compaction or the
+                // next. SKIP LOCKED finds no row, and the append answers.
+                Driver::Postgres => {
+                    db::query!(
+                        "SELECT key FROM y_documents WHERE id = {document_id} FOR NO KEY UPDATE SKIP LOCKED"
                     )
                     .scalar::<String>()
                     .await?
@@ -417,7 +434,7 @@ impl DocumentStore for DatabaseStore {
             // failed compaction only leaves the tail longer; the next append
             // over the threshold tries again.
             let due = usize::try_from(self.compact_every.unsigned_abs()).unwrap_or(usize::MAX);
-            if let Err(error) = self.compact_from(id, due).await {
+            if let Err(error) = self.compact_from(id, due, false).await {
                 tracing::warn!(key, %error, "[yrby] compaction failed; will retry on a later append");
             }
         }

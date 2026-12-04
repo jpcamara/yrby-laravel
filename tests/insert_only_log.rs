@@ -141,6 +141,26 @@ fn typing(edits: usize, seed: u64) -> (Vec<Vec<u8>>, String) {
     (updates, body.get_string(&doc.transact()))
 }
 
+/// The sum of a state vector's clocks.
+fn clocks(state_vector: &[u8]) -> u64 {
+    StateVector::decode_v1(state_vector)
+        .unwrap()
+        .iter()
+        .map(|(_, clock)| u64::from(*clock))
+        .sum()
+}
+
+/// How many clocks an update holds, gaps or not.
+fn held(update: &[u8]) -> u64 {
+    Update::decode_v1(update)
+        .unwrap()
+        .insertions(true)
+        .iter()
+        .flat_map(|(_, ranges)| ranges.iter())
+        .map(|range| u64::from(range.end - range.start))
+        .sum()
+}
+
 /// The text of `name` in a document built from `update`.
 fn text_in(update: &[u8], name: &str) -> String {
     let doc = Doc::new();
@@ -921,6 +941,52 @@ async fn the_log_of_another_cluster_is_not_uninstalled() {
     .await;
 }
 
+// A compaction doesn't wait for an append that is still open, so it can fold
+// a later change of a client's while an earlier one hasn't committed. The
+// snapshot then has a hole, and its state vector stops there. Until the next
+// compaction, the handshake says less than is stored (a client then sends
+// something twice). It must never say more.
+#[laravel::test]
+async fn a_compaction_past_an_open_append_never_overstates_the_handshake() {
+    on_the_log("handshake", async || {
+        let store = manual();
+        let doc = Doc::new();
+        let body = doc.get_or_insert_text("body");
+        let changes: Vec<Vec<u8>> = ["one ", "two ", "three"]
+            .iter()
+            .map(|part| {
+                let mut txn = doc.transact_mut();
+                let len = body.len(&txn);
+                body.insert(&mut txn, len, part);
+                txn.encode_update_v1()
+            })
+            .collect();
+        store.append("doc", &changes[0]).await.unwrap();
+        let id = document_id("doc").await;
+        store.compact(id).await.unwrap();
+
+        let mut slow = db::begin().await.unwrap();
+        insert_through(&mut slow, id, &changes[1]).await;
+        store.append("doc", &changes[2]).await.unwrap();
+        let compacted = tokio::time::timeout(Duration::from_secs(5), store.compact(id)).await;
+        slow.commit().await.unwrap();
+        compacted
+            .expect("the compaction waited for the open append")
+            .unwrap();
+
+        let state = store.load("doc").await.unwrap().unwrap();
+        assert_eq!(text_of(&state), "one two three");
+        let whole = clocks(&yrs::encode_state_vector_from_update_v1(&state).unwrap());
+        let claimed = clocks(&store.sync_state("doc").await.unwrap().unwrap());
+        assert!(claimed <= whole, "{claimed} claimed of {whole}");
+
+        store.compact(id).await.unwrap();
+        let claimed = clocks(&store.sync_state("doc").await.unwrap().unwrap());
+        assert_eq!(claimed, whole, "the next compaction closes the hole");
+    })
+    .await;
+}
+
 #[laravel::test]
 async fn concurrent_writers_compactions_rotations_and_reads_converge() {
     on_the_log("concurrent", async || {
@@ -941,14 +1007,29 @@ async fn concurrent_writers_compactions_rotations_and_reads_converge() {
         let writing = Arc::new(AtomicBool::new(true));
         let rotations = Arc::new(AtomicU64::new(0));
         let compactions = Arc::new(AtomicU64::new(0));
-        let regressions = Arc::new(AtomicU64::new(0));
+        let lost = Arc::new(AtomicU64::new(0));
+        let overstated = Arc::new(AtomicU64::new(0));
 
         let writers: Vec<_> = (0..6)
             .map(|writer| {
                 let (store, order) = (store.clone(), order.clone());
                 laravel::task::spawn(async move {
                     for (at, update) in order.iter().enumerate().skip(1) {
-                        if at % 6 == writer {
+                        if at % 6 != writer {
+                            continue;
+                        }
+                        // Two of the writers are slow to commit, so
+                        // compactions run while their rows are still open
+                        // and later ones have committed.
+                        if writer % 3 == 0 {
+                            db::transaction(async |_| {
+                                store.append("doc", update).await.unwrap();
+                                tokio::time::sleep(Duration::from_millis(2)).await;
+                                Ok(())
+                            })
+                            .await
+                            .unwrap();
+                        } else {
                             store.append("doc", update).await.unwrap();
                         }
                     }
@@ -961,7 +1042,12 @@ async fn concurrent_writers_compactions_rotations_and_reads_converge() {
             laravel::task::spawn(async move {
                 while writing.load(Ordering::Acquire) {
                     store.compact(id).await.unwrap();
-                    compactions.fetch_add(1, Ordering::AcqRel);
+                    // Mostly back to back, to catch appends mid-commit. Now
+                    // and then a pause, long enough for two rotations to
+                    // find unfolded rows in the partition they empty.
+                    if compactions.fetch_add(1, Ordering::AcqRel) % 4 == 3 {
+                        tokio::time::sleep(Duration::from_millis(8)).await;
+                    }
                 }
             })
         };
@@ -972,26 +1058,30 @@ async fn concurrent_writers_compactions_rotations_and_reads_converge() {
                     if store.rotate_log().await.unwrap() {
                         rotations.fetch_add(1, Ordering::AcqRel);
                     }
-                    tokio::time::sleep(Duration::from_millis(2)).await;
+                    tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             })
         };
+        // A read never holds less than the one before it, and the handshake
+        // never claims more than is stored. (What the handshake claims can
+        // dip: see `a_compaction_past_an_open_append_never_overstates_the_handshake`.)
         let reader = {
-            let (store, writing, regressions) =
-                (store.clone(), writing.clone(), regressions.clone());
+            let (store, writing) = (store.clone(), writing.clone());
+            let (lost, overstated) = (lost.clone(), overstated.clone());
             laravel::task::spawn(async move {
-                let mut last = 0;
+                let mut before = 0;
                 while writing.load(Ordering::Acquire) {
-                    let state_vector = store.sync_state("doc").await.unwrap().unwrap();
-                    let sum: u64 = StateVector::decode_v1(&state_vector)
-                        .unwrap()
-                        .iter()
-                        .map(|(_, clock)| u64::from(*clock))
-                        .sum();
-                    if sum < last {
-                        regressions.fetch_add(1, Ordering::AcqRel);
+                    let claimed = clocks(&store.sync_state("doc").await.unwrap().unwrap());
+                    let state = store.load("doc").await.unwrap().unwrap();
+                    let whole = yrs::encode_state_vector_from_update_v1(&state).unwrap();
+                    if claimed > clocks(&whole) {
+                        overstated.fetch_add(1, Ordering::AcqRel);
                     }
-                    last = sum;
+                    let held = held(&state);
+                    if held < before {
+                        lost.fetch_add(1, Ordering::AcqRel);
+                    }
+                    before = held;
                 }
             })
         };
@@ -1015,9 +1105,14 @@ async fn concurrent_writers_compactions_rotations_and_reads_converge() {
             "two rotations after the last compaction leave nothing"
         );
         assert_eq!(
-            regressions.load(Ordering::Acquire),
+            lost.load(Ordering::Acquire),
             0,
-            "the state vector never went backwards"
+            "a read held less than the one before it"
+        );
+        assert_eq!(
+            overstated.load(Ordering::Acquire),
+            0,
+            "the handshake claimed more than was stored"
         );
         assert_eq!(loaded(&store, "doc").await, expected);
     })

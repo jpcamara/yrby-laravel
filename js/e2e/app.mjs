@@ -20,6 +20,13 @@ export const BACKEND = ["postgres", "mysql", "mariadb"].includes(process.env.E2E
 const MYSQL = BACKEND === "mysql" || BACKEND === "mariadb";
 // Low, so the short suites reach a compaction. YRBY_COMPACT_EVERY sets another, such as the package's default of 64.
 export const COMPACT_EVERY = Number(process.env.YRBY_COMPACT_EVERY || 16);
+// E2E_INSERT_ONLY_LOG=1 runs on Postgres with the tail as an insert-only log
+// (yrby_laravel::insert_only_log): the demo's last migration installs it when
+// it sees the variable. YRBY_ROTATE_LOG_EVERY, which the app reads, sets how
+// often the log rotates (every 4096 changes unless it says otherwise).
+const WANTS_LOG = !!process.env.E2E_INSERT_ONLY_LOG && process.env.E2E_INSERT_ONLY_LOG !== "0";
+export const INSERT_ONLY_LOG = WANTS_LOG && BACKEND === "postgres";
+if (WANTS_LOG && !INSERT_ONLY_LOG) console.log(`E2E_INSERT_ONLY_LOG is for Postgres, so it is ignored on ${BACKEND}`);
 const scratch = mkdtempSync(path.join(tmpdir(), "yrby-laravel-"));
 const SQLITE = path.join(scratch, "e2e.sqlite");
 const PG_URL = process.env.PG_URL || "postgres://yrby@127.0.0.1:55433";
@@ -48,6 +55,7 @@ const env = {
   LOG_CHANNEL: "stderr",
   BCRYPT_ROUNDS: "4",
   YRBY_COMPACT_EVERY: String(COMPACT_EVERY),
+  E2E_INSERT_ONLY_LOG: INSERT_ONLY_LOG ? "1" : "",
   DB_CONNECTION: BACKEND,
   DATABASE_URL,
   CACHE_STORE: "memory",
@@ -106,7 +114,28 @@ export const exec = (statement) => {
 };
 // `key` is a reserved word in MySQL, so it is quoted the way each database wants.
 const KEY = MYSQL ? "`key`" : '"key"';
+/**
+ * Hold a REPEATABLE READ transaction open on the app's database until the
+ * script ends, the way a long report or a stuck session would. While it is
+ * open, PostgreSQL can't remove a row deleted after it began.
+ */
+export function holdTransaction() {
+  if (BACKEND !== "postgres") return false;
+  start("hold", "psql", [`${PG_URL}/${DATABASE}`, "-c",
+    "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM y_documents; SELECT pg_sleep(86400);"]);
+  return true;
+}
+
 export const documentId = (post) => `(SELECT id FROM y_documents WHERE ${KEY} = 'post/${post}/body')`;
+/**
+ * A document's tail, to select from: its update rows. With the insert-only
+ * log those are the rows no snapshot has folded. The folded ones stay in the
+ * table until a rotation, and nothing reads them.
+ */
+export const tailOf = (document) => INSERT_ONLY_LOG
+  ? `(SELECT u.id, u.payload FROM y_document_updates u JOIN y_documents d ON d.id = u.document_id
+       WHERE u.document_id = ${document} AND (d.folded IS NULL OR NOT pg_visible_in_snapshot(u.txid, d.folded))) tail`
+  : `(SELECT id, payload FROM y_document_updates WHERE document_id = ${document}) tail`;
 
 /** Build the demo (and its page's JavaScript when `page` is set), then migrate, seed and start it. */
 export async function startApp({ page = false } = {}) {

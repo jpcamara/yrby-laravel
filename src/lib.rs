@@ -85,12 +85,14 @@
 //! Register [`YrbyServiceProvider`] in `src/app.rs`.
 
 mod document;
+pub mod insert_only_log;
 mod routes;
 mod store;
 #[cfg(feature = "minijinja")]
 mod tag;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -194,6 +196,14 @@ pub struct YrbyConfig {
     /// whatever their size.
     #[env("YRBY_COMPACT_AT_MOST", default = 1024)]
     pub compact_at_most: i64,
+    /// With the insert-only log: rotate it on about one change in this
+    /// many. Zero leaves rotation to [`insert_only_log::rotate`].
+    #[env("YRBY_ROTATE_LOG_EVERY", default = 4096)]
+    pub rotate_log_every: i64,
+    /// With the insert-only log: how many milliseconds a rotation waits for
+    /// the older partition before leaving it for later.
+    #[env("YRBY_ROTATE_LOCK_TIMEOUT", default = 50)]
+    pub rotate_lock_timeout: u64,
     /// Where browsers reach Reverb, when that isn't where the app does
     /// (`REVERB_HOST` and friends): behind a proxy, say, or under a path,
     /// such as `https://example.com/reverb`. Empty means the same address.
@@ -217,7 +227,9 @@ impl ServiceProvider for YrbyServiceProvider {
                 DatabaseStore::default()
                     .compact_every(config.compact_every)
                     .compact_percent(config.compact_percent)
-                    .compact_at_most(config.compact_at_most),
+                    .compact_at_most(config.compact_at_most)
+                    .rotate_log_every(config.rotate_log_every)
+                    .rotate_lock_timeout(Duration::from_millis(config.rotate_lock_timeout)),
             ))
         });
         app.migrations()
@@ -312,6 +324,11 @@ impl Yrby {
     pub fn store(mut self, store: DatabaseStore) -> Self {
         self.store = Arc::new(store);
         self
+    }
+
+    /// The store documents are kept in.
+    pub fn database(&self) -> &DatabaseStore {
+        &self.store
     }
 
     /// The key of the document that holds attribute `name` of `record`: the

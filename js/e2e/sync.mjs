@@ -13,6 +13,7 @@
 //   npm run e2e                     # SQLite
 //   E2E_DB=postgres npm run e2e     # Postgres at PG_URL
 //   E2E_DB=mysql npm run e2e        # MySQL at MYSQL_URL (or E2E_DB=mariadb)
+//   E2E_DB=postgres E2E_INSERT_ONLY_LOG=1 npm run e2e   # with the insert-only log
 //   LATENCY=1 npm run e2e           # also time keystrokes between two clients
 //
 // PG_URL names a server whose user can create databases (default
@@ -20,7 +21,7 @@
 import Echo from "laravel-echo";
 import Pusher from "pusher-js";
 import { openDocument } from "../dist/index.js";
-import { APP, BACKEND, COMPACT_EVERY, REVERB_KEY, Tab, WS_PORT, documentId, exec, sql, startApp } from "./app.mjs";
+import { APP, BACKEND, COMPACT_EVERY, INSERT_ONLY_LOG, REVERB_KEY, Tab, WS_PORT, documentId, exec, sql, startApp, tailOf } from "./app.mjs";
 import { check, measureLatency, run, sleep, type, verbose, waitFor } from "./harness.mjs";
 
 const DOCUMENT = documentId(1);
@@ -88,7 +89,7 @@ const live = (view) => ["connected", "synced"].includes(view.session.provider.st
 // --- run ---------------------------------------------------------------------
 await startApp();
 
-await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, async () => {
+await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}${INSERT_ONLY_LOG ? " with the insert-only log" : ""}, Reverb)`, async () => {
   // Who may open a document is the app's decision, made in its own route.
   const guest = new Tab();
   await guest.fetch("/login");
@@ -169,8 +170,14 @@ await run(`yrby-client syncs with a Laravel Rust app (${BACKEND}, Reverb)`, asyn
   const expected = va.text();
   await waitFor("b sees every keystroke", () => vb.text() === expected);
   const [doc] = sql(`SELECT count(*) AS n FROM y_documents WHERE id = ${DOCUMENT} AND state IS NOT NULL`);
-  const [tail] = sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${DOCUMENT}`);
+  const [tail] = sql(`SELECT count(*) AS n FROM ${tailOf(DOCUMENT)}`);
   check(`the tail folded into a snapshot (${tail.n} rows left, threshold ${COMPACT_EVERY})`, Number(doc.n) === 1 && Number(tail.n) < COMPACT_EVERY);
+  if (INSERT_ONLY_LOG) {
+    const [log] = sql(`SELECT count(*) AS n FROM y_document_updates WHERE document_id = ${DOCUMENT}`);
+    const [folded] = sql(`SELECT count(*) AS n FROM y_documents WHERE id = ${DOCUMENT} AND folded IS NOT NULL`);
+    check(`the insert-only log recorded what the snapshot folded, and deleted nothing (${log.n} rows in the log)`,
+      Number(folded.n) === 1 && Number(log.n) > Number(tail.n));
+  }
   const d = await client("d");
   const vd = d.open(1);
   await waitFor("a joiner after compaction loads the whole document", () => vd.text() === expected);

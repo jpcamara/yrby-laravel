@@ -11,6 +11,10 @@
 //   npm run soak
 //   SOAK_CLIENTS=40 SOAK_SECONDS=600 SOAK_RATE=5 E2E_RELEASE=1 npm run soak
 //   E2E_DB=postgres npm run soak
+//   E2E_DB=postgres E2E_INSERT_ONLY_LOG=1 npm run soak    # with the insert-only log
+//
+// With the log, YRBY_ROTATE_LOG_EVERY=500 (say) rotates it often enough for
+// a short run to see rotations. The app rotates every 4096 changes otherwise.
 //
 // SOAK_SEED repeats a run's choices (not its timing). SOAK_MAX_CHARS keeps
 // each document near that many characters, by deleting more once it is
@@ -30,7 +34,7 @@ import Echo from "laravel-echo";
 import Pusher from "pusher-js";
 import * as Y from "yjs";
 import { openDocument } from "../dist/index.js";
-import { BACKEND, COMPACT_EVERY, Tab, documentId, exec, sql, startApp } from "./app.mjs";
+import { holdTransaction, BACKEND, COMPACT_EVERY, INSERT_ONLY_LOG, Tab, documentId, exec, sql, startApp, tailOf } from "./app.mjs";
 import { check, logOf, pidOf, run, sleep, waitFor } from "./harness.mjs";
 
 const CLIENTS = Number(process.env.SOAK_CLIENTS || 20);
@@ -39,9 +43,9 @@ const RATE = Number(process.env.SOAK_RATE || 4); // changes per client per secon
 const SEED = Number(process.env.SOAK_SEED || Date.now() % 1_000_000);
 const MAX_CHARS = Number(process.env.SOAK_MAX_CHARS || 0);
 const PRELOAD = Number(process.env.SOAK_PRELOAD || 0);
-// The most rows a tail may hold: the package's row limit, unless the size
-// of the tail is being ignored, when it is the row count that compacts.
-const TAIL_LIMIT = Number(process.env.YRBY_COMPACT_PERCENT ?? 10) === 0 ? COMPACT_EVERY : Number(process.env.YRBY_COMPACT_AT_MOST || 1024);
+// SOAK_HOLD=1 keeps a transaction open on Postgres for the whole run, so
+// rows deleted during it can't be cleaned up until it ends.
+const HOLD = !!process.env.SOAK_HOLD;
 const STEADY = !!process.env.SOAK_STEADY;
 const READS = !!process.env.SOAK_READS;
 // Team 1's posts, which Ada and Grace may edit: the two the demo seeds, and
@@ -276,12 +280,27 @@ const unhex = (hex) => (hex ? Uint8Array.from(Buffer.from(hex, "hex")) : null);
 function stored(post) {
   const doc = new Y.Doc();
   const [row] = sql(`SELECT ${HEX("state")} AS state FROM y_documents WHERE id = ${documentId(post)}`);
-  const tail = sql(`SELECT ${HEX("payload")} AS payload FROM y_document_updates WHERE document_id = ${documentId(post)} ORDER BY id`);
+  const tail = sql(`SELECT ${HEX("payload")} AS payload FROM ${tailOf(documentId(post))} ORDER BY id`);
   if (row?.state) Y.applyUpdate(doc, unhex(row.state));
   for (const { payload } of tail) Y.applyUpdate(doc, unhex(payload));
   const snapshot = row?.state ? row.state.length / 2 : 0;
-  const bytes = snapshot + tail.reduce((sum, { payload }) => sum + payload.length / 2, 0);
-  return { doc, tail: tail.length, snapshot, bytes, rebuilt: Y.encodeStateAsUpdate(doc).length };
+  const sizes = tail.map(({ payload }) => payload.length / 2);
+  const tailBytes = sizes.reduce((sum, size) => sum + size, 0);
+  // The tail as it was before each client's last change arrived.
+  const settled = sizes.slice(0, Math.max(0, sizes.length - CLIENTS));
+  return {
+    doc, tail: tail.length, tailBytes, snapshot, bytes: snapshot + tailBytes, rebuilt: Y.encodeStateAsUpdate(doc).length,
+    overdue: due(settled.length, settled.reduce((sum, size) => sum + size, 0), snapshot),
+  };
+}
+// The app's rule for when a tail is folded (`DatabaseStore::due`): once it
+// has COMPACT_EVERY rows and has grown to COMPACT_PERCENT of the snapshot,
+// or has COMPACT_AT_MOST rows whatever their size.
+const COMPACT_PERCENT = Number(process.env.YRBY_COMPACT_PERCENT ?? 10);
+const COMPACT_AT_MOST = Number(process.env.YRBY_COMPACT_AT_MOST || 1024);
+function due(rows, bytes, snapshot) {
+  if (rows < COMPACT_EVERY) return false;
+  return COMPACT_PERCENT === 0 || rows >= COMPACT_AT_MOST || bytes * 100 >= snapshot * COMPACT_PERCENT;
 }
 const vector = (doc) => Y.decodeStateVector(Y.encodeStateVector(doc));
 const sameVector = (a, b) => a.size === b.size && [...a].every(([id, clock]) => b.get(id) === clock);
@@ -307,7 +326,7 @@ lag.enable();
 // A reading includes the monitor's own 10 ms interval.
 const late = (histogram, p) => Math.max(0, histogram.percentile(p) / 1e6 - 10);
 
-await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (${BACKEND}, Reverb)`, async () => {
+await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (${BACKEND}${INSERT_ONLY_LOG ? " with the insert-only log" : ""}, Reverb)`, async () => {
   console.log(`soak: ${CLIENTS} clients, ${SECONDS}s, ${RATE} changes/s each, seed ${SEED}, compaction every ${COMPACT_EVERY}`);
   for (let i = 0; i < CLIENTS; i++) await join(POSTS[i % POSTS.length]);
   await waitFor("every client opens its document", () => clients.every(live), 30_000);
@@ -322,6 +341,7 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
     await waitFor(`every document starts with ${PRELOAD} characters`, () => clients.every((client) => text(client).length === PRELOAD), 60_000);
   }
 
+  if (HOLD && holdTransaction()) console.log("holding a transaction open for the whole run");
   const started = performance.now();
   const until = started + SECONDS * 1000;
   const sampler = setInterval(() => {
@@ -380,8 +400,9 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
     check(`post ${post}: and exactly those changes`, sameVector(vector(database.doc), vector(first.doc)));
     const notes = counts.reviews[post] ?? 0;
     check(`post ${post}: every client has the ${notes} notes the server added`, here.every((client) => client.doc.getXmlFragment("default").length === notes));
-    check(`post ${post}: the tail is being folded into the snapshot (${database.tail} rows, ${(database.snapshot / 1024).toFixed(0)} KB snapshot)`,
-      READS || (database.snapshot > 0 && database.tail < TAIL_LIMIT + CLIENTS));
+    // Each client's last change may have landed while another compacted, so those are left out.
+    check(`post ${post}: the tail is being folded into the snapshot (${database.tail} rows of ${(database.tailBytes / 1024).toFixed(1)} KB, ${(database.snapshot / 1024).toFixed(0)} KB snapshot)`,
+      READS || (database.snapshot > 0 && !database.overdue));
     sizes.push(`post ${post}: ${text(first).length} characters showing, ${(database.bytes / 1024).toFixed(0)} KB stored, ${(database.rebuilt / 1024).toFixed(0)} KB if the document were rebuilt and encoded again`);
 
     const mine = departed.filter((client) => client.post === post);
@@ -428,8 +449,20 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
   for (const line of sizes) console.log(`  ${line}`);
   if (BACKEND === "postgres") {
     // What the tables take on disk, dead rows included, before autovacuum gets to them.
-    const [disk] = sql("SELECT pg_total_relation_size('y_documents') AS documents, pg_total_relation_size('y_document_updates') AS updates");
-    console.log(`  on disk: y_documents ${(disk.documents / 1024 / 1024).toFixed(1)} MB, y_document_updates ${(disk.updates / 1024 / 1024).toFixed(1)} MB`);
+    // The insert-only log is two partitions, and the table over them holds nothing itself.
+    const updates = INSERT_ONLY_LOG
+      ? "pg_total_relation_size('y_document_updates_0') + pg_total_relation_size('y_document_updates_1')"
+      : "pg_total_relation_size('y_document_updates')";
+    const [disk] = sql(`SELECT pg_total_relation_size('y_documents') AS documents, ${updates} AS updates`);
+    // Dead rows as the statistics collector last counted them, so slightly behind.
+    const [dead] = sql("SELECT coalesce(sum(n_dead_tup), 0) AS rows FROM pg_stat_user_tables WHERE relname IN ('y_document_updates', 'y_document_updates_0', 'y_document_updates_1')");
+    console.log(`  on disk: y_documents ${(disk.documents / 1024 / 1024).toFixed(1)} MB, y_document_updates ${(disk.updates / 1024 / 1024).toFixed(1)} MB with ${dead.rows} dead rows`);
+    if (INSERT_ONLY_LOG) {
+      const [log] = sql("SELECT (SELECT count(*) FROM y_document_updates) AS rows, (SELECT slot FROM y_document_updates_slot) AS slot");
+      // With RUST_LOG=info,yrby_laravel=debug the app says when it rotates.
+      const rotations = logOf("app").split("\n").filter((line) => line.includes("[yrby] rotated the log")).length;
+      console.log(`  insert-only log: ${log.rows} rows in it, folded or not, writing to partition ${log.slot}${rotations ? `, ${rotations} rotations` : ""}`);
+    }
   }
   console.log(`  a request:              ${spread(http.ms)}`);
   console.log(`  seen by someone else:   ${spread(latency.relay)}`);

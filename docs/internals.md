@@ -312,6 +312,13 @@ db::table(UPDATES)
     .await?;
 ```
 
+On Postgres an app can keep `y_document_updates` as an insert-only log (see
+[the README](../README.md#an-insert-only-log-on-postgres) and
+`src/insert_only_log.rs`). The store then differs at two points above. It
+reads only the rows no snapshot has folded, along with the Postgres snapshot
+it read them under. And where the code above deletes the rows, it writes
+that snapshot to `y_documents.folded`, so later reads skip them.
+
 On MySQL and MariaDB the migration widens the binary columns, because the
 schema builder's `binary` is a 64 KB `blob` there.
 

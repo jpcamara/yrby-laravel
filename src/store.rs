@@ -4,12 +4,19 @@
 //! Every query goes through Laravel's query builder, which writes the SQL for
 //! whichever database the app uses (PostgreSQL, MySQL, MariaDB or SQLite).
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use laravel::db::{self, Driver, col, values};
 use laravel::{crypt, task};
 use yrby_core::compaction::{self, Compaction};
 use yrby_core::store::{DocumentStore, StoreError};
+
+use crate::insert_only_log::{self as log, NotReadCommitted, OtherCluster};
 
 /// A document's row, without its contents.
 #[derive(Debug, Clone, PartialEq, Eq, db::FromRow)]
@@ -35,12 +42,55 @@ pub const DEFAULT_COMPACT_PERCENT: i64 = 10;
 /// The most rows a tail holds, however small they are.
 pub const DEFAULT_COMPACT_AT_MOST: i64 = 1024;
 
+/// With the insert-only log: rotate it on about one append in this many.
+pub const DEFAULT_ROTATE_LOG_EVERY: i64 = 4096;
+
+/// With the insert-only log: how long a rotation waits for the older
+/// partition before leaving it for a later append.
+pub const DEFAULT_ROTATE_LOCK_TIMEOUT: Duration = Duration::from_millis(50);
+
 const DOCUMENTS: &str = "y_documents";
 const UPDATES: &str = "y_document_updates";
 
+/// What `y_document_updates` is on a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    /// A plain table, where a compaction deletes the rows it folded: every
+    /// database, and Postgres without the insert-only log.
+    Deleting,
+    /// The insert-only log (see [`crate::insert_only_log`]).
+    Log,
+    /// The insert-only log, as another cluster wrote it. What it says is
+    /// folded is in that cluster's transaction ids, which mean nothing
+    /// here: a row written here could read as folded when no snapshot holds
+    /// it. So every row counts as unfolded (merging a folded one again
+    /// changes nothing), and compaction and rotation refuse, until the log
+    /// is adopted.
+    ForeignLog,
+}
+
+/// Which table each connection has, found out on first use and kept: a
+/// migration changes it, and the app restarts after one. The first compaction
+/// or rotation to find the log in another cluster, or back in this one,
+/// corrects it.
+#[derive(Debug, Default)]
+struct Tails(RwLock<HashMap<String, Tail>>);
+
+impl Tails {
+    fn get(&self, connection: &str) -> Option<Tail> {
+        let tails = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        tails.get(connection).copied()
+    }
+
+    fn set(&self, connection: &str, tail: Tail) {
+        let mut tails = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        tails.insert(connection.to_string(), tail);
+    }
+}
+
 /// An append inserts one tail row, and compacts when the tail is due: under
 /// a row lock, it merges the snapshot with every row it read and deletes
-/// exactly those rows.
+/// exactly those rows (or, with the insert-only log, records them as folded).
 ///
 /// A compaction rewrites the whole snapshot, so how often it runs is what a
 /// change costs to store. Every `compact_every` rows is fine for a small
@@ -60,12 +110,22 @@ const UPDATES: &str = "y_document_updates";
 /// setting: an encrypted value says so itself, so turning encryption on (or
 /// off) leaves existing documents readable. The state vector stays plain. It
 /// holds client ids and counters, no content.
+///
+/// On Postgres, once the app has run
+/// [`insert_only_log::install`](crate::insert_only_log::install), the tail is
+/// an insert-only log: a compaction deletes nothing and records which rows
+/// it folded, and an append rotates the log on about one change in
+/// `rotate_log_every`. See [`crate::insert_only_log`].
 #[derive(Clone)]
 pub struct DatabaseStore {
     compact_every: i64,
     compact_percent: i64,
     compact_at_most: i64,
+    rotate_log_every: i64,
+    rotate_lock_timeout: Duration,
     encrypt: bool,
+    /// Shared by the store's clones, such as the encrypting one.
+    tails: Arc<Tails>,
 }
 
 impl Default for DatabaseStore {
@@ -74,7 +134,10 @@ impl Default for DatabaseStore {
             compact_every: DEFAULT_COMPACT_EVERY,
             compact_percent: DEFAULT_COMPACT_PERCENT,
             compact_at_most: DEFAULT_COMPACT_AT_MOST,
+            rotate_log_every: DEFAULT_ROTATE_LOG_EVERY,
+            rotate_lock_timeout: DEFAULT_ROTATE_LOCK_TIMEOUT,
             encrypt: false,
+            tails: Arc::default(),
         }
     }
 }
@@ -111,7 +174,28 @@ fn open_all(key: &str, stored: Vec<Vec<u8>>) -> laravel::Result<Vec<Vec<u8>>> {
 }
 
 fn error(error: laravel::Error) -> StoreError {
+    // The insert-only log's own errors keep their type, for a caller to match.
+    if error.is::<OtherCluster>() {
+        return Box::new(OtherCluster);
+    }
+    if error.is::<NotReadCommitted>() {
+        return Box::new(NotReadCommitted);
+    }
     error.to_string().into()
+}
+
+/// Whether this task is inside a transaction. Laravel runs after-commit
+/// work right away when there is none, and holds it for the commit when
+/// there is one.
+async fn in_transaction() -> bool {
+    let ran = Arc::new(AtomicBool::new(false));
+    let seen = ran.clone();
+    let registered = db::after_commit(move || async move {
+        seen.store(true, Ordering::Release);
+        Ok(())
+    })
+    .await;
+    registered.is_err() || !ran.load(Ordering::Acquire)
 }
 
 fn plain(error: impl std::fmt::Display) -> laravel::Error {
@@ -139,18 +223,110 @@ impl DatabaseStore {
         self
     }
 
+    /// With the insert-only log: rotate it on about one append in `appends`.
+    /// Zero leaves rotation to [`rotate_log`](Self::rotate_log).
+    pub fn rotate_log_every(mut self, appends: i64) -> Self {
+        self.rotate_log_every = appends.max(0);
+        self
+    }
+
+    /// With the insert-only log: how long a rotation waits for the older
+    /// partition before leaving it for later.
+    pub fn rotate_lock_timeout(mut self, timeout: Duration) -> Self {
+        self.rotate_lock_timeout = timeout;
+        self
+    }
+
+    /// What the tail is on the default connection: asked once, then
+    /// remembered.
+    async fn tail_kind(&self) -> Result<Tail, StoreError> {
+        let connection = db::default_connection().map_err(error)?;
+        if !matches!(connection.driver(), Driver::Postgres) {
+            return Ok(Tail::Deleting);
+        }
+        if let Some(tail) = self.tails.get(connection.name()) {
+            return Ok(tail);
+        }
+        let tail = if !log::installed().await.map_err(error)? {
+            Tail::Deleting
+        } else if log::same_cluster().await.map_err(error)? {
+            Tail::Log
+        } else {
+            Tail::ForeignLog
+        };
+        self.tails.set(connection.name(), tail);
+        Ok(tail)
+    }
+
+    /// A compaction or a rotation just found out which cluster the log
+    /// belongs to.
+    fn remember(&self, tail: Tail) {
+        if let Ok(connection) = db::default_connection() {
+            self.tails.set(connection.name(), tail);
+        }
+    }
+
+    /// Whether the tail is the insert-only log (see
+    /// [`crate::insert_only_log`]).
+    pub async fn insert_only_log(&self) -> Result<bool, StoreError> {
+        Ok(self.tail_kind().await? != Tail::Deleting)
+    }
+
+    /// Rotate the insert-only log now: copy the older partition's unfolded
+    /// rows into the current one, truncate it, and make it the current one.
+    ///
+    /// `Ok(false)` without doing anything when there is no insert-only log,
+    /// inside an open transaction (the lock would be held until it ends), and
+    /// when the older partition is still busy after
+    /// [`rotate_lock_timeout`](Self::rotate_lock_timeout).
+    ///
+    /// # Errors
+    ///
+    /// [`OtherCluster`] when another cluster wrote the log.
+    pub async fn rotate_log(&self) -> Result<bool, StoreError> {
+        if self.tail_kind().await? == Tail::Deleting || in_transaction().await {
+            return Ok(false);
+        }
+        let rotated = log::rotate_partitions(self.rotate_lock_timeout).await;
+        match &rotated {
+            // It rotated, so the log is this cluster's.
+            Ok(true) => self.remember(Tail::Log),
+            Err(error) if error.is::<OtherCluster>() => self.remember(Tail::ForeignLog),
+            _ => {}
+        }
+        rotated.map_err(error)
+    }
+
     /// Whether the document's tail is worth rewriting its snapshot for: it
     /// has `compact_every` rows, and has reached `compact_percent` of the
-    /// snapshot's size or `compact_at_most` rows. One statement, since it
-    /// runs on every append. The length of a stored value is read without
-    /// reading the value.
-    async fn due(&self, id: i64) -> Result<bool, StoreError> {
+    /// snapshot's size or `compact_at_most` rows. It runs on every append.
+    /// The length of a stored value is read without reading the value.
+    async fn due(&self, id: i64, tail: Tail) -> Result<bool, StoreError> {
         let (every, percent, at_most) = (
             self.compact_every,
             self.compact_percent,
             self.compact_at_most,
         );
-        // MySQL casts to SIGNED where the others cast to BIGINT.
+        // The insert-only log counts the rows no snapshot has folded.
+        if tail == Tail::Log {
+            let (rows, bytes) = log::tail_size(id).await.map_err(error)?;
+            if rows < every {
+                return Ok(false);
+            }
+            if percent == 0 || rows >= at_most {
+                return Ok(true);
+            }
+            let snapshot = db::query!(
+                "SELECT COALESCE(SUM(LENGTH(state)), 0) FROM y_documents WHERE id = {id}"
+            )
+            .scalar::<i64>()
+            .await
+            .map_err(error)?
+            .unwrap_or(0);
+            return Ok(bytes.saturating_mul(100) >= snapshot.saturating_mul(percent));
+        }
+        // One statement for the plain table. MySQL casts to SIGNED where
+        // the others cast to BIGINT.
         let mysql = matches!(
             db::default_connection().map_err(error)?.driver(),
             Driver::MySql | Driver::MariaDb
@@ -323,7 +499,11 @@ impl DatabaseStore {
     }
 
     /// The tail, read before the snapshot (see [`compaction::merged_state`]).
-    async fn tail(id: i64) -> Result<Vec<Vec<u8>>, StoreError> {
+    /// With the insert-only log, the rows the snapshot hasn't folded.
+    async fn tail(&self, id: i64) -> Result<Vec<Vec<u8>>, StoreError> {
+        if self.tail_kind().await? == Tail::Log {
+            return log::tail(id).await.map_err(error);
+        }
         db::table(UPDATES)
             .filter(col("document_id").eq(id))
             .order_by("id")
@@ -357,7 +537,10 @@ impl DatabaseStore {
         at_least: usize,
         wait: bool,
     ) -> Result<(), StoreError> {
-        db::transaction(async |tx| {
+        let tail = self.tail_kind().await?;
+        // Whether the log turned out to be this cluster's.
+        let ours = AtomicBool::new(false);
+        let compacted = db::transaction(async |tx| {
             // One compaction of a document at a time. The others wait here.
             let key = match tx.driver() {
                 // SQLite has no row locks, and a transaction that starts by
@@ -409,12 +592,25 @@ impl DatabaseStore {
             let Some(key) = key else {
                 return Ok(());
             };
-            let rows: Vec<(i64, Vec<u8>)> = db::table(UPDATES)
-                .filter(col("document_id").eq(document_id))
-                .order_by("id")
-                .select(["id", "payload"])
-                .get()
-                .await?;
+            // With the insert-only log, the rows this compaction folds come
+            // with the MVCC snapshot they were read under, to record in
+            // place of deleting them.
+            let (rows, folded): (Vec<(i64, Vec<u8>)>, Option<String>) = if tail == Tail::Deleting {
+                let rows = db::table(UPDATES)
+                    .filter(col("document_id").eq(document_id))
+                    .order_by("id")
+                    .select(["id", "payload"])
+                    .get()
+                    .await?;
+                (rows, None)
+            } else {
+                // Asked every time: what is folded has to be in this
+                // cluster's transaction ids, and the transaction READ
+                // COMMITTED (see `NotReadCommitted`).
+                log::guard().await?;
+                ours.store(true, Ordering::Release);
+                log::compaction_rows(document_id).await?
+            };
             // Appends that crossed the threshold while another was
             // compacting arrive here one at a time, and find the tail
             // already folded. The snapshot hasn't been read yet, so each of
@@ -452,6 +648,12 @@ impl DatabaseStore {
             .await
             .map_err(plain)??;
 
+            // The rows read leave the tail: the recorded snapshot covers
+            // them, or they are deleted. A row that landed since is in
+            // neither, so it stays.
+            if let Some(folded) = folded {
+                return log::fold(document_id, &state, &state_vector, &folded).await;
+            }
             let now = laravel::now();
             db::table(DOCUMENTS)
                 .filter(col("id").eq(document_id))
@@ -463,8 +665,17 @@ impl DatabaseStore {
                 .await?;
             Ok(())
         })
-        .await
-        .map_err(error)
+        .await;
+        match &compacted {
+            Err(error) if error.is::<OtherCluster>() => self.remember(Tail::ForeignLog),
+            // A log that was another cluster's got past the check, so it has
+            // been adopted.
+            _ if tail == Tail::ForeignLog && ours.load(Ordering::Acquire) => {
+                self.remember(Tail::Log);
+            }
+            _ => {}
+        }
+        compacted.map_err(error)
     }
 }
 
@@ -474,7 +685,7 @@ impl DocumentStore for DatabaseStore {
         let Some(id) = Self::document_id(key).await? else {
             return Ok(None);
         };
-        let tail = Self::tail(id).await?;
+        let tail = self.tail(id).await?;
         let state = Self::snapshot(id).await?;
         let key = key.to_string();
         task::spawn_blocking(move || {
@@ -500,14 +711,21 @@ impl DocumentStore for DatabaseStore {
         } else {
             update.to_vec()
         };
-        let now = laravel::now();
-        db::table(UPDATES)
-            .insert(values! { document_id: id, payload: payload, created_at: now })
-            .await
-            .map_err(error)?;
+        let tail = self.tail_kind().await?;
+        // The insert-only log rotates by the row's id.
+        let row = if tail == Tail::Deleting {
+            let now = laravel::now();
+            db::table(UPDATES)
+                .insert(values! { document_id: id, payload: payload, created_at: now })
+                .await
+                .map_err(error)?;
+            None
+        } else {
+            Some(log::insert(id, &payload).await.map_err(error)?)
+        };
 
         // The trigger is at-or-over: concurrent appends can jump past it.
-        if self.due(id).await? {
+        if self.due(id, tail).await? {
             // The update is already durable, so the append has succeeded. A
             // failed compaction only leaves the tail longer; the next append
             // over the threshold tries again.
@@ -516,6 +734,15 @@ impl DocumentStore for DatabaseStore {
                 tracing::warn!(key, %error, "[yrby] compaction failed; will retry on a later append");
             }
         }
+        // About one append in `rotate_log_every`. A rotation that fails or
+        // finds the older partition busy is left for a later one.
+        if let Some(row) = row
+            && self.rotate_log_every > 0
+            && row % self.rotate_log_every == 0
+            && let Err(error) = self.rotate_log().await
+        {
+            tracing::warn!(key, %error, "[yrby] log rotation failed; will retry on a later append");
+        }
         Ok(())
     }
 
@@ -523,7 +750,7 @@ impl DocumentStore for DatabaseStore {
         let Some(id) = Self::document_id(key).await? else {
             return Ok(Some(compaction::sync_state(None, &[])?));
         };
-        let tail = Self::tail(id).await?;
+        let tail = self.tail(id).await?;
         let stored = db::table(DOCUMENTS)
             .filter(col("id").eq(id))
             .value::<Option<Vec<u8>>>("state_vector")
@@ -560,7 +787,7 @@ impl DocumentStore for DatabaseStore {
         state_vector: &[u8],
     ) -> Result<Option<Vec<Vec<u8>>>, StoreError> {
         let (tail, state) = match Self::document_id(key).await? {
-            Some(id) => (Self::tail(id).await?, Self::snapshot(id).await?),
+            Some(id) => (self.tail(id).await?, Self::snapshot(id).await?),
             None => (Vec::new(), None),
         };
         let (key, state_vector) = (key.to_string(), state_vector.to_vec());

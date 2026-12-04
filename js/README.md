@@ -121,6 +121,9 @@ const { doc, awareness, provider, synced, close } = openDocument("/yrby/post/42/
 - It brings `laravel-echo` and `pusher-js` with it, and you don't set either
   one up. The document's route tells the page where your Reverb server is.
 - React and Vue are optional. Install whichever you use.
+- Yjs comes with your editor's Yjs binding; Tiptap's collaboration extension
+  installs it, for one. Without an editor, add `yjs` and `y-protocols`
+  yourself.
 
 ## License
 

@@ -172,6 +172,10 @@ It brings `laravel-echo` and `pusher-js` along, but you don't set either one
 up. The document's route tells the page where your Reverb server is, and the
 package connects to it.
 
+Yjs itself comes with your editor's Yjs binding; Tiptap's collaboration
+extension installs it, for one. If you're using a document without an
+editor, add `yjs` and `y-protocols` yourself.
+
 #### React
 
 `laravel new` gives you Inertia and React, so most apps start here. Pass the

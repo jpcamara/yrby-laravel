@@ -297,50 +297,69 @@ impl DatabaseStore {
         rotated.map_err(error)
     }
 
-    /// Whether a tail of `rows` rows is worth rewriting the snapshot for.
-    /// `bytes` is their size, when the count came with it.
-    async fn due(&self, id: i64, rows: u64, bytes: Option<i64>) -> Result<bool, StoreError> {
-        if rows < self.compact_every.unsigned_abs() {
-            return Ok(false);
+    /// Whether the document's tail is worth rewriting its snapshot for: it
+    /// has `compact_every` rows, and has reached `compact_percent` of the
+    /// snapshot's size or `compact_at_most` rows. It runs on every append.
+    /// The length of a stored value is read without reading the value.
+    async fn due(&self, id: i64, tail: Tail) -> Result<bool, StoreError> {
+        let (every, percent, at_most) = (
+            self.compact_every,
+            self.compact_percent,
+            self.compact_at_most,
+        );
+        // The insert-only log counts the rows no snapshot has folded.
+        if tail == Tail::Log {
+            let (rows, bytes) = log::tail_size(id).await.map_err(error)?;
+            if rows < every {
+                return Ok(false);
+            }
+            if percent == 0 || rows >= at_most {
+                return Ok(true);
+            }
+            let snapshot = db::query!(
+                "SELECT COALESCE(SUM(LENGTH(state)), 0) FROM y_documents WHERE id = {id}"
+            )
+            .scalar::<i64>()
+            .await
+            .map_err(error)?
+            .unwrap_or(0);
+            return Ok(bytes.saturating_mul(100) >= snapshot.saturating_mul(percent));
         }
-        if self.compact_percent == 0 || rows >= self.compact_at_most.unsigned_abs() {
-            return Ok(true);
-        }
-        // SUM gives MySQL a decimal, which doesn't read as an integer.
+        // One statement for the plain table. MySQL casts to SIGNED where
+        // the others cast to BIGINT.
         let mysql = matches!(
             db::default_connection().map_err(error)?.driver(),
             Driver::MySql | Driver::MariaDb
         );
-        let tail = if let Some(bytes) = bytes {
-            Ok(Some(bytes))
-        } else if mysql {
+        let due = if mysql {
             db::query!(
-                "SELECT CAST(COALESCE(SUM(LENGTH(payload)), 0) AS SIGNED) FROM y_document_updates WHERE document_id = {id}"
+                "SELECT CAST(CASE
+                     WHEN tail.n < {every} THEN 0
+                     WHEN tail.n >= {at_most} THEN 1
+                     WHEN tail.bytes * 100 >= COALESCE((SELECT LENGTH(state) FROM y_documents WHERE id = {id}), 0) * {percent} THEN 1
+                     ELSE 0
+                 END AS SIGNED)
+                 FROM (SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(payload)), 0) AS bytes
+                       FROM y_document_updates WHERE document_id = {id}) tail"
             )
             .scalar::<i64>()
             .await
         } else {
             db::query!(
-                "SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM y_document_updates WHERE document_id = {id}"
+                "SELECT CAST(CASE
+                     WHEN tail.n < {every} THEN 0
+                     WHEN tail.n >= {at_most} THEN 1
+                     WHEN tail.bytes * 100 >= COALESCE((SELECT LENGTH(state) FROM y_documents WHERE id = {id}), 0) * {percent} THEN 1
+                     ELSE 0
+                 END AS BIGINT)
+                 FROM (SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(payload)), 0) AS bytes
+                       FROM y_document_updates WHERE document_id = {id}) tail"
             )
             .scalar::<i64>()
             .await
         }
-        .map_err(error)?
-        .unwrap_or(0);
-        // The length of a stored value is read without reading the value.
-        let snapshot = if mysql {
-            db::query!("SELECT CAST(COALESCE(SUM(LENGTH(state)), 0) AS SIGNED) FROM y_documents WHERE id = {id}")
-                .scalar::<i64>()
-                .await
-        } else {
-            db::query!("SELECT COALESCE(SUM(LENGTH(state)), 0) FROM y_documents WHERE id = {id}")
-                .scalar::<i64>()
-                .await
-        }
-        .map_err(error)?
-        .unwrap_or(0);
-        Ok(tail.saturating_mul(100) >= snapshot.saturating_mul(self.compact_percent))
+        .map_err(error)?;
+        Ok(due == Some(1))
     }
 
     /// Encrypt what this store writes from now on.
@@ -506,12 +525,18 @@ impl DatabaseStore {
     /// with appends: a row that lands mid-compaction is not read, so it
     /// survives and compacts next time.
     pub async fn compact(&self, document_id: i64) -> Result<(), StoreError> {
-        self.compact_from(document_id, 1).await
+        self.compact_from(document_id, 1, true).await
     }
 
     /// Fold the tail into the snapshot if it holds `at_least` rows by the
-    /// time this compaction has the document to itself.
-    async fn compact_from(&self, document_id: i64, at_least: usize) -> Result<(), StoreError> {
+    /// time this compaction has the document to itself. With `wait` false,
+    /// a compaction that finds another already running leaves it to it.
+    async fn compact_from(
+        &self,
+        document_id: i64,
+        at_least: usize,
+        wait: bool,
+    ) -> Result<(), StoreError> {
         let tail = self.tail_kind().await?;
         // Whether the log turned out to be this cluster's.
         let ours = AtomicBool::new(false);
@@ -538,9 +563,20 @@ impl DatabaseStore {
                 // its compaction. FOR NO KEY UPDATE keeps other compactions
                 // out and lets appends through: a compaction changes the
                 // snapshot, never the key.
-                Driver::Postgres => {
+                Driver::Postgres if wait => {
                     db::query!(
                         "SELECT key FROM y_documents WHERE id = {document_id} FOR NO KEY UPDATE"
+                    )
+                    .scalar::<String>()
+                    .await?
+                }
+                // An append that crosses the threshold while the document
+                // is compacting has nothing to wait for: its row is stored,
+                // and the tail will be folded by this compaction or the
+                // next. SKIP LOCKED finds no row, and the append answers.
+                Driver::Postgres => {
+                    db::query!(
+                        "SELECT key FROM y_documents WHERE id = {document_id} FOR NO KEY UPDATE SKIP LOCKED"
                     )
                     .scalar::<String>()
                     .await?
@@ -689,24 +725,12 @@ impl DocumentStore for DatabaseStore {
         };
 
         // The trigger is at-or-over: concurrent appends can jump past it.
-        // The insert-only log counts the rows no snapshot has folded.
-        let (rows, bytes) = if tail == Tail::Log {
-            let (rows, bytes) = log::tail_size(id).await.map_err(error)?;
-            (rows.unsigned_abs(), Some(bytes))
-        } else {
-            let rows = db::table(UPDATES)
-                .filter(col("document_id").eq(id))
-                .count()
-                .await
-                .map_err(error)?;
-            (rows, None)
-        };
-        if self.due(id, rows, bytes).await? {
+        if self.due(id, tail).await? {
             // The update is already durable, so the append has succeeded. A
             // failed compaction only leaves the tail longer; the next append
             // over the threshold tries again.
             let due = usize::try_from(self.compact_every.unsigned_abs()).unwrap_or(usize::MAX);
-            if let Err(error) = self.compact_from(id, due).await {
+            if let Err(error) = self.compact_from(id, due, false).await {
                 tracing::warn!(key, %error, "[yrby] compaction failed; will retry on a later append");
             }
         }

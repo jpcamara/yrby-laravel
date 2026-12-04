@@ -281,8 +281,23 @@ function stored(post) {
   if (row?.state) Y.applyUpdate(doc, unhex(row.state));
   for (const { payload } of tail) Y.applyUpdate(doc, unhex(payload));
   const snapshot = row?.state ? row.state.length / 2 : 0;
-  const bytes = snapshot + tail.reduce((sum, { payload }) => sum + payload.length / 2, 0);
-  return { doc, tail: tail.length, snapshot, bytes, rebuilt: Y.encodeStateAsUpdate(doc).length };
+  const sizes = tail.map(({ payload }) => payload.length / 2);
+  const tailBytes = sizes.reduce((sum, size) => sum + size, 0);
+  // The tail as it was before each client's last change arrived.
+  const settled = sizes.slice(0, Math.max(0, sizes.length - CLIENTS));
+  return {
+    doc, tail: tail.length, tailBytes, snapshot, bytes: snapshot + tailBytes, rebuilt: Y.encodeStateAsUpdate(doc).length,
+    overdue: due(settled.length, settled.reduce((sum, size) => sum + size, 0), snapshot),
+  };
+}
+// The app's rule for when a tail is folded (`DatabaseStore::due`): once it
+// has COMPACT_EVERY rows and has grown to COMPACT_PERCENT of the snapshot,
+// or has COMPACT_AT_MOST rows whatever their size.
+const COMPACT_PERCENT = Number(process.env.YRBY_COMPACT_PERCENT ?? 10);
+const COMPACT_AT_MOST = Number(process.env.YRBY_COMPACT_AT_MOST || 1024);
+function due(rows, bytes, snapshot) {
+  if (rows < COMPACT_EVERY) return false;
+  return COMPACT_PERCENT === 0 || rows >= COMPACT_AT_MOST || bytes * 100 >= snapshot * COMPACT_PERCENT;
 }
 const vector = (doc) => Y.decodeStateVector(Y.encodeStateVector(doc));
 const sameVector = (a, b) => a.size === b.size && [...a].every(([id, clock]) => b.get(id) === clock);
@@ -381,8 +396,9 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
     check(`post ${post}: and exactly those changes`, sameVector(vector(database.doc), vector(first.doc)));
     const notes = counts.reviews[post] ?? 0;
     check(`post ${post}: every client has the ${notes} notes the server added`, here.every((client) => client.doc.getXmlFragment("default").length === notes));
-    check(`post ${post}: the tail is being folded into the snapshot (${database.tail} rows, ${(database.snapshot / 1024).toFixed(0)} KB snapshot)`,
-      READS || (database.snapshot > 0 && database.tail < COMPACT_EVERY + CLIENTS));
+    // Each client's last change may have landed while another compacted, so those are left out.
+    check(`post ${post}: the tail is being folded into the snapshot (${database.tail} rows of ${(database.tailBytes / 1024).toFixed(1)} KB, ${(database.snapshot / 1024).toFixed(0)} KB snapshot)`,
+      READS || (database.snapshot > 0 && !database.overdue));
     sizes.push(`post ${post}: ${text(first).length} characters showing, ${(database.bytes / 1024).toFixed(0)} KB stored, ${(database.rebuilt / 1024).toFixed(0)} KB if the document were rebuilt and encoded again`);
 
     const mine = departed.filter((client) => client.post === post);
@@ -435,7 +451,7 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
       : "pg_total_relation_size('y_document_updates')";
     const [disk] = sql(`SELECT pg_total_relation_size('y_documents') AS documents, ${updates} AS updates`);
     // Dead rows as the statistics collector last counted them, so slightly behind.
-    const [dead] = sql("SELECT coalesce(sum(n_dead_tup), 0) AS rows FROM pg_stat_user_tables WHERE relname LIKE 'y\\_document\\_updates%'");
+    const [dead] = sql("SELECT coalesce(sum(n_dead_tup), 0) AS rows FROM pg_stat_user_tables WHERE relname IN ('y_document_updates', 'y_document_updates_0', 'y_document_updates_1')");
     console.log(`  on disk: y_documents ${(disk.documents / 1024 / 1024).toFixed(1)} MB, y_document_updates ${(disk.updates / 1024 / 1024).toFixed(1)} MB with ${dead.rows} dead rows`);
     if (INSERT_ONLY_LOG) {
       const [log] = sql("SELECT (SELECT count(*) FROM y_document_updates) AS rows, (SELECT slot FROM y_document_updates_slot) AS slot");

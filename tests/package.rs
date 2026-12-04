@@ -862,6 +862,74 @@ async fn turning_encryption_on_keeps_existing_documents_readable(_app: Applicati
 }
 
 #[laravel::test(app = create)]
+async fn a_large_document_waits_for_its_tail_to_reach_a_share_of_it(_app: Application) {
+    let store = DatabaseStore::default()
+        .compact_every(2)
+        .compact_percent(10);
+    let (big, more) = ("x".repeat(50_000), "y".repeat(6_000));
+    let changes = updates(&[&big, "a", "b", "c", "d", &more]);
+
+    // The first compaction has no snapshot to weigh the tail against.
+    store.append("doc", &changes[0]).await.unwrap();
+    store.append("doc", &changes[1]).await.unwrap();
+    assert_eq!(tail_rows().await, 0);
+
+    // Three keystrokes are nothing next to 50 KB, so they wait.
+    for change in &changes[2..5] {
+        store.append("doc", change).await.unwrap();
+    }
+    assert_eq!(tail_rows().await, 3);
+
+    // A tenth of the snapshot is worth rewriting it for.
+    store.append("doc", &changes[5]).await.unwrap();
+    assert_eq!(tail_rows().await, 0);
+    assert_eq!(
+        text_of(&store.load("doc").await.unwrap().unwrap()),
+        format!("{big}abcd{more}")
+    );
+}
+
+#[laravel::test(app = create)]
+async fn a_tail_is_folded_at_its_row_limit_whatever_its_size(_app: Application) {
+    let store = DatabaseStore::default()
+        .compact_every(2)
+        .compact_percent(10)
+        .compact_at_most(4);
+    let big = "x".repeat(50_000);
+    let changes = updates(&[&big, "a", "b", "c", "d", "e"]);
+
+    store.append("doc", &changes[0]).await.unwrap();
+    store.append("doc", &changes[1]).await.unwrap();
+    for change in &changes[2..5] {
+        store.append("doc", change).await.unwrap();
+    }
+    assert_eq!(tail_rows().await, 3);
+
+    // The fourth row reaches the limit, small as the four are.
+    store.append("doc", &changes[5]).await.unwrap();
+    assert_eq!(tail_rows().await, 0);
+    assert_eq!(
+        text_of(&store.load("doc").await.unwrap().unwrap()),
+        format!("{big}abcde")
+    );
+}
+
+#[laravel::test(app = create)]
+async fn with_no_percentage_a_tail_is_folded_every_few_rows(_app: Application) {
+    let store = DatabaseStore::default().compact_every(2).compact_percent(0);
+    let big = "x".repeat(50_000);
+    let changes = updates(&[&big, "a", "b", "c"]);
+
+    store.append("doc", &changes[0]).await.unwrap();
+    store.append("doc", &changes[1]).await.unwrap();
+    assert_eq!(tail_rows().await, 0);
+    store.append("doc", &changes[2]).await.unwrap();
+    assert_eq!(tail_rows().await, 1);
+    store.append("doc", &changes[3]).await.unwrap();
+    assert_eq!(tail_rows().await, 0);
+}
+
+#[laravel::test(app = create)]
 async fn a_value_encrypted_for_another_document_is_refused(_app: Application) {
     let store = DatabaseStore::default().encrypt(true);
     store.append("a", &updates(&["for a"])[0]).await.unwrap();

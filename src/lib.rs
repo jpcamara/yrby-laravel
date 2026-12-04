@@ -181,10 +181,19 @@ pub const UPDATE_EVENT: &str = "update";
 
 #[derive(Debug, Clone, Section)]
 pub struct YrbyConfig {
-    /// How many changes a document collects before they are folded into
+    /// The fewest changes a document collects before they are folded into
     /// its snapshot.
     #[env("YRBY_COMPACT_EVERY", default = 64)]
     pub compact_every: i64,
+    /// How large those changes have to be before they are folded, as a
+    /// percentage of the snapshot. Zero folds every `compact_every`
+    /// changes whatever the document's size.
+    #[env("YRBY_COMPACT_PERCENT", default = 10)]
+    pub compact_percent: i64,
+    /// The most changes a document collects before they are folded
+    /// whatever their size.
+    #[env("YRBY_COMPACT_AT_MOST", default = 1024)]
+    pub compact_at_most: i64,
     /// Where browsers reach Reverb, when that isn't where the app does
     /// (`REVERB_HOST` and friends): behind a proxy, say, or under a path,
     /// such as `https://example.com/reverb`. Empty means the same address.
@@ -204,7 +213,12 @@ impl ServiceProvider for YrbyServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(async |app| {
             let config = app.config().section::<YrbyConfig>();
-            Ok(Yrby::new().store(DatabaseStore::default().compact_every(config.compact_every)))
+            Ok(Yrby::new().store(
+                DatabaseStore::default()
+                    .compact_every(config.compact_every)
+                    .compact_percent(config.compact_percent)
+                    .compact_at_most(config.compact_at_most),
+            ))
         });
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));

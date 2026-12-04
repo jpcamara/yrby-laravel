@@ -72,11 +72,14 @@ const clients = [];
 const departed = [];
 let born = 0;
 
+// A client is a signed-in browser tab with one document open. The tab
+// (its cookies and its Reverb connection) outlives the document: when the
+// document is closed, the same tab opens another.
 async function join(post) {
   const label = `c${++born}`;
   const tab = await new Tab().signIn(PEOPLE[born % PEOPLE.length]);
   const self = { label, post, tab, echo: null, offline: false, onlineSince: performance.now(), closed: false, marks: 0 };
-  const fetch = async (url, init) => {
+  self.fetch = async (url, init) => {
     const started = performance.now();
     try {
       const response = await tab.fetch(url, init);
@@ -89,7 +92,7 @@ async function join(post) {
       throw error;
     }
   };
-  const connect = (reverb, authorizer) => {
+  self.connect = (reverb, authorizer) => {
     self.echo = new Echo({
       broadcaster: "reverb",
       key: reverb.key,
@@ -102,13 +105,20 @@ async function join(post) {
     });
     return self.echo;
   };
+  open(self, post);
+  clients.push(self);
+  return self;
+}
+
+function open(self, post) {
   const opened = openDocument(`/yrby/post/${post}/body`, {
-    connect,
-    fetch,
-    user: { name: label },
-    onRefused: (status) => refusals.push(`${label}: ${status}`),
+    connect: self.connect,
+    fetch: self.fetch,
+    user: { name: self.label },
+    onRefused: (status) => refusals.push(`${self.label}: ${status}`),
   });
-  Object.assign(self, { opened, fetch, doc: opened.doc, session: opened.session });
+  // Stamps already in the document when it opens are not timed.
+  Object.assign(self, { post, opened, doc: opened.doc, session: opened.session, closed: false, onlineSince: performance.now() });
 
   // How long a change takes to reach someone else: each client stamps a
   // slot of a shared map now and then, and everyone else times its arrival.
@@ -122,8 +132,6 @@ async function join(post) {
       latency.relay.push(now - mark.at);
     }
   });
-  clients.push(self);
-  return self;
 }
 
 const live = (client) => ["connected", "synced"].includes(client.session.provider.status);
@@ -189,10 +197,12 @@ async function mark(client) {
 
 async function type(client, until) {
   let sinceMark = 0;
-  while (performance.now() < until && !client.closed) {
+  while (performance.now() < until) {
     // Exponential gaps: bursts and pauses, RATE changes a second on average.
     await sleep(Math.min(5_000, (-Math.log(1 - random()) * 1000) / RATE));
-    if (client.closed || performance.now() >= until) break;
+    if (performance.now() >= until) break;
+    // Between closing one document and opening the next.
+    if (client.closed) continue;
     change(client);
     if (++sinceMark >= RATE * 2 && !READS) {
       sinceMark = 0;
@@ -212,8 +222,9 @@ async function type(client, until) {
   }
 }
 
-// Someone closes the page and someone else opens it. What the one who left
-// wrote has to be in the database: `close` sends what is still unsaved.
+// Someone closes a document and opens another one in the same tab. What
+// they wrote in the one they left has to be in the database: `close` sends
+// what is still unsaved.
 async function replace(until) {
   while (performance.now() < until) {
     await sleep(between(4_000, 9_000));
@@ -221,15 +232,14 @@ async function replace(until) {
     const leaving = pick(clients.filter((client) => !client.offline && !client.closed && live(client)));
     if (!leaving) continue;
     leaving.closed = true;
-    clients.splice(clients.indexOf(leaving), 1);
     // What it had written itself, as its own clock in its state vector.
     const clock = Y.decodeStateVector(Y.encodeStateVector(leaving.doc)).get(leaving.doc.clientID) ?? 0;
     departed.push({ label: leaving.label, post: leaving.post, id: leaving.doc.clientID, clock });
+    const next = pick(POSTS.filter((post) => post !== leaving.post));
     leaving.opened.close();
-    setTimeout(() => leaving.echo?.disconnect(), 10_000);
     counts.replaced++;
-    const arriving = await join(leaving.post);
-    void type(arriving, until);
+    await sleep(between(200, 1_000));
+    open(leaving, next);
   }
 }
 
@@ -334,6 +344,7 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
   whole.enable();
 
   await Promise.all([...clients.map((client) => type(client, until)), replace(until), ...(READS ? [] : [review(until)])]);
+  await waitFor("every tab has a document open", () => clients.every((client) => !client.closed), 10_000);
   clearInterval(progress);
   whole.disable();
   const typed = (performance.now() - started) / 1000;
@@ -372,7 +383,7 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
 
     const mine = departed.filter((client) => client.post === post);
     const kept = mine.filter((client) => (vector(database.doc).get(client.id) ?? 0) >= client.clock);
-    check(`post ${post}: everything written by the ${mine.length} clients who left is in the database`, kept.length === mine.length);
+    check(`post ${post}: everything written by the ${mine.length} who closed it is in the database`, kept.length === mine.length);
     if (kept.length !== mine.length) {
       for (const client of mine.filter((one) => !kept.includes(one))) {
         console.log(`    ${client.label} wrote up to ${client.clock}, the database has ${vector(database.doc).get(client.id) ?? 0}`);
@@ -402,7 +413,7 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
   const steady = (samples) => samples.slice(Math.floor(samples.length / 2));
 
   console.log(`\nSOAK ${BACKEND}: ${changes} changes in ${typed.toFixed(0)}s (${(changes / typed).toFixed(0)}/s), ${http.requests} requests (${(http.requests / typed).toFixed(0)}/s)`);
-  console.log(`  ${counts.inserts} inserts, ${counts.deletes} deletes, ${counts.pastes} pastes, ${counts.offline} drops offline, ${counts.replaced} clients replaced, ${Object.values(counts.reviews).reduce((a, b) => a + b, 0)} server edits`);
+  console.log(`  ${counts.inserts} inserts, ${counts.deletes} deletes, ${counts.pastes} pastes, ${counts.offline} drops offline, ${counts.replaced} documents closed and another opened, ${Object.values(counts.reviews).reduce((a, b) => a + b, 0)} server edits`);
   if (compactions.length) {
     const rows = compactions.reduce((sum, n) => sum + n, 0);
     console.log(`  ${compactions.length} compactions, ${(rows / compactions.length).toFixed(1)} rows each on average (threshold ${COMPACT_EVERY}), ${compactions.filter((n) => n < COMPACT_EVERY).length} of them under the threshold`);

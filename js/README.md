@@ -1,14 +1,15 @@
 # yrby-laravel
 
-The browser package for
+This is the browser package for
 [yrby-laravel](https://github.com/jpcamara/yrby-laravel), which adds
-collaborative editing to [Laravel Rust](https://laravel.com/rust).
+collaborative editing to [Laravel Rust](https://laravel.com/rust) apps.
 
-Your app passes a document to the page, and this package opens it. You get a
-[Yjs](https://yjs.dev) document that syncs with everyone else on the page
-and saves to your database through a route in your app.
+Your app passes a document to the page, and this is the package that opens
+it in the browser. You get a [Yjs](https://yjs.dev) document back that stays
+in sync with everyone else on the page, and saves to your database through a
+route in your app.
 
-You can try it at [yrby.dev/laravel](https://yrby.dev/laravel).
+You can try it out at [yrby.dev/laravel](https://yrby.dev/laravel).
 
 > yrby-laravel is currently in beta. Releases before 1.0 may include
 > breaking changes to APIs and configuration.
@@ -19,13 +20,14 @@ npm install yrby-laravel yrby-client
 
 The server side is the
 [`yrby-laravel` crate](https://crates.io/crates/yrby-laravel). Its
-[README](https://github.com/jpcamara/yrby-laravel#getting-started) has the
-full setup, and fuller versions of the examples below.
+[README](https://github.com/jpcamara/yrby-laravel#getting-started) walks
+through the whole setup, and has fuller versions of the examples below.
 
 ## React
 
-Pass the document to the page as a prop. On the page it's a string, the
-document's URL:
+Pass the document to your page as a prop. By the time it reaches the page
+it's just a string - the document's URL - and you hand that to
+`useDocument`:
 
 ```tsx
 import { useDocument } from 'yrby-laravel/react';
@@ -39,10 +41,10 @@ export default function Post({ body, userName }: { body: string; userName: strin
 }
 ```
 
-If you've used Echo's `useEcho`, this is the same idea. The hook opens the
-document on mount and closes it on unmount. `document.doc` is the `Y.Doc`,
-and `document.provider` is the provider that editor bindings ask for. With
-[Tiptap](https://tiptap.dev):
+If you've used Echo's `useEcho` it works the same way, opening the document
+when the component mounts and closing it again on unmount. `document.doc` is
+the `Y.Doc`, and `document.provider` is the provider that editor bindings
+ask for, so with [Tiptap](https://tiptap.dev) you'd write:
 
 ```ts
 Collaboration.configure({ document: document.doc }),
@@ -67,21 +69,22 @@ const { document, refused } = useDocument(() => props.body, { user });
 </template>
 ```
 
-`document` and `refused` are refs. `document` is a shallow ref. Keep it out
-of `reactive()` and `ref()`, because Yjs documents break when Vue proxies
-them. You need Vue 3.3 or later.
+`document` and `refused` are both refs here. `document` is a shallow one,
+and you'll want to keep it out of `reactive()` and `ref()` because Yjs
+documents break when Vue proxies them. This needs Vue 3.3 or later.
 
 ## A template page
 
-For server-rendered pages there's a tag. In a MiniJinja view,
-`{{ yrby_document(body, user=user) }}` writes it for you:
+If your pages are server-rendered templates there's a tag instead. In a
+MiniJinja view, `{{ yrby_document(body, user=user) }}` writes it for you:
 
 ```html
 <yrby-document src="/yrby/post/42/body" user='{"name":"Ada","color":"#2563eb"}'></yrby-document>
 ```
 
-Import the element and attach your editor once a document has synced. One
-listener handles every tag in your app:
+From there you import the element and attach your editor once a document has
+synced. You only need to do this once, because the event bubbles up from
+every tag on the page:
 
 ```js
 import "yrby-laravel/element";
@@ -99,12 +102,13 @@ document.addEventListener("yrby:synced", ({ target, detail }) => {
 });
 ```
 
-`yrby:refused` fires when the app refuses a request, with the status in
-`detail.status`.
+There's also a `yrby:refused` event for when the app refuses a request, with
+the status in `detail.status`.
 
 ## Without a hook or a tag
 
-The hooks and the tag all call `openDocument`. You can call it yourself:
+The hooks and the tag are all just calling `openDocument` underneath, and
+you can call it yourself if you'd rather wire things up by hand:
 
 ```js
 import { openDocument } from "yrby-laravel";
@@ -119,14 +123,17 @@ const { doc, awareness, provider, synced, close } = openDocument("/yrby/post/42/
 
 ## Notes
 
-- Requests are same-origin, so your session cookie is sent with them. The
-  CSRF token is added for you.
-- `laravel-echo` and `pusher-js` come along as dependencies, but you don't
-  configure them. The page gets Reverb's address from the document's route.
-- React and Vue are optional peers. Install whichever one you use.
-- Yjs is installed by your editor's Yjs binding (Tiptap's collaboration
-  extension, for instance). If you're not using an editor, install `yjs` and
-  `y-protocols` too.
+- The requests are same-origin, which means your session cookie gets sent
+  along with them. The package also adds Laravel's CSRF token for you.
+- `laravel-echo` and `pusher-js` get installed as dependencies, but you can
+  leave them unconfigured, since the page gets Reverb's address from the
+  document's route.
+- React and Vue are optional peer dependencies, so you only need whichever
+  one you're using.
+- Neither package installs Yjs itself. Normally your editor's Yjs binding
+  brings it in (Tiptap's collaboration extension does, for instance), but if
+  you're using a document without an editor you'll need to install `yjs` and
+  `y-protocols` yourself.
 
 ## License
 

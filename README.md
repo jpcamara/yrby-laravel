@@ -1,11 +1,11 @@
 # yrby-laravel
 
-Collaborative editing for [Laravel Rust](https://laravel.com/rust), built on
-[yrby](https://github.com/jpcamara/yrby).
-
-Multiple people edit the same [Yjs](https://yjs.dev) document and see each
-other's changes and cursors live. Changes are saved to your database first,
-then broadcast to everyone else over Reverb.
+yrby-laravel adds collaborative editing to
+[Laravel Rust](https://laravel.com/rust) apps. It's built on
+[yrby](https://github.com/jpcamara/yrby), and it lets multiple people edit
+the same [Yjs](https://yjs.dev) document and see each other's changes and
+cursors as they type. Every change is saved to your database before it's
+broadcast to anyone else over Reverb.
 
 ![Two people editing a post together: Ada writes while Grace adds a task list, and the server adds a note](docs/editor.gif)
 
@@ -13,39 +13,41 @@ then broadcast to everyone else over Reverb.
 > yrby-laravel is currently in beta. Releases before 1.0 may include
 > breaking changes to APIs and configuration.
 
-Mark a model as collaborative and add a route for its documents:
+Here's roughly what it takes once it's installed. On the server you mark a
+model as collaborative, and add a route for its documents with the policy
+method that decides who can edit them:
 
 ```rust
 impl Collaborative for Post {}        // the model
-route.documents(PostPolicy::edit);    // who may edit a post's documents
+route.documents(PostPolicy::edit);    // who can edit a post's documents
 ```
 
-Pass a document to your page:
+Then you pass a document to your page, and open it there with a hook:
 
 ```rust
 inertia::render("Post", props! { body => post.document("body") })   // the page's handler
 ```
 
-And open it:
-
 ```js
 const { document } = useDocument(body);   // the page, in React or Vue
 ```
 
-A document is a route in your app, so it's protected by your session and a
-policy like any other route. The policy is checked on every change. You
-don't have to issue tokens, register a channel or set up Echo.
+Each document is served from a normal route in your app, so your session and
+a policy protect it the same way they would any other route. The policy is
+checked on every change, which means you don't need to issue tokens,
+register a channel or set up Echo to make any of this work.
 
-If you're not using React or Vue, there's a tag for templates:
+If you're not using React or Vue, there's also a tag for templates:
 `{{ yrby_document(body) }}`.
 
-You can try it at [yrby.dev/laravel](https://yrby.dev/laravel), which is a
-Laravel Rust app running this package.
+You can try it out at [yrby.dev/laravel](https://yrby.dev/laravel), which is
+a Laravel Rust app running this package.
 
 ## Getting started
 
-These steps follow [`examples/demo`](examples/demo), the app in the GIF.
-People sign in, and everyone on a post's team can edit the post's body.
+We'll follow [`examples/demo`](examples/demo) here, which is the app in the
+GIF. People sign in, and everyone on a post's team can edit that post's body
+together.
 
 ### 1. Add the crate
 
@@ -56,31 +58,33 @@ laravel-rust = { version = "0.1", features = ["database-postgres", "reverb"] }
 yrby-laravel = "0.1"
 ```
 
-If you don't have the `reverb` feature on `laravel-rust` yet, add it. It
+If you don't already have the `reverb` feature on `laravel-rust` you'll need
+to add it, since that's how changes get to other people. yrby-laravel itself
 works with PostgreSQL, MySQL, MariaDB and SQLite.
 
 ### 2. Turn on Reverb
 
-A new app's `.env` has these already, with `BROADCAST_CONNECTION=log` and
-the `REVERB_APP_*` values blank:
+A new app's `.env` already has these lines, but with
+`BROADCAST_CONNECTION=log` and the three `REVERB_APP_*` values left blank:
 
 ```sh
 # .env
 BROADCAST_CONNECTION=reverb
-REVERB_APP_ID=1                   # names your app to Reverb
-REVERB_APP_KEY=my-app-key         # public: browsers connect with it
-REVERB_APP_SECRET=my-app-secret   # private: your app signs with it
+REVERB_APP_ID=1                   # identifies your app to Reverb
+REVERB_APP_KEY=my-app-key         # public, browsers connect with this
+REVERB_APP_SECRET=my-app-secret   # keep this secret, your app signs with it
 REVERB_HOST=localhost
 REVERB_PORT=8080
 ```
 
-These are all Reverb's settings, and yrby doesn't add any of its own.
-Locally the values can be anything, but `reverb:start` won't run until all
-three `REVERB_APP_*` values are set.
+These are all Reverb's own settings - yrby doesn't add any. For local
+development you can put whatever you like in them, but `reverb:start` won't
+run until all three `REVERB_APP_*` values are set.
 
 > [!NOTE]
-> Without Reverb a document still opens and saves, but only for one person.
-> The browser console will tell you changes aren't being broadcast.
+> If you skip this step a document will still open and save, but only for
+> one person. You'll see a warning in the browser console that changes
+> aren't being broadcast.
 
 ### 3. Register the provider and migrate
 
@@ -108,12 +112,14 @@ pub fn configure() -> ApplicationBuilder {
 laravel migrate        # or: cargo run -- migrate
 ```
 
-The migration adds two tables, `y_documents` and `y_document_updates`.
+The migration adds two tables, `y_documents` and `y_document_updates`, and
+that's all the setup the app itself needs.
 
 ### 4. Make a model collaborative
 
-Implement `Collaborative` on the model and write a policy for who can edit.
-In the demo that's anyone on the post's team:
+There are two parts to this. First, implement `Collaborative` on the model
+and write a policy method for who can edit it. In the demo that's anyone on
+the post's team:
 
 ```rust
 // src/models.rs
@@ -123,14 +129,14 @@ pub struct PostPolicy;
 
 #[policy]
 impl PostPolicy {
-    /// Everyone on a post's team may edit it.
+    /// Everyone on a post's team can edit it.
     pub fn edit(user: &User, post: &Post) -> bool {
         user.team_id == post.team_id
     }
 }
 ```
 
-Then add a route for the model's documents and give it the policy method:
+Then add a route for the model's documents and hand it that policy method:
 
 ```rust
 // src/routes/web.rs in a new app
@@ -141,19 +147,19 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-That registers `POST /yrby/post/{post}/{document_name}`. The body of post 42
-is at `/yrby/post/42/body`.
+That registers `POST /yrby/post/{post}/{document_name}`, which puts the body
+of post 42 at `/yrby/post/42/body`. You shouldn't need to write that URL by
+hand though, because `post.document("body")` turns into it when you pass it
+to a page (we'll get to that in the next step).
 
-You won't write that URL yourself. `post.document("body")` becomes that URL
-when you pass it to a page, which is the next step.
+That one route handles every document on the model, so if posts get a
+`summary` later you can call `post.document("summary")` without adding
+anything. For another model you'd repeat the same two lines.
 
-The one route handles every document on the model. If posts get a `summary`
-later, `post.document("summary")` just works. Another model is the same two
-lines again.
-
-`route.documents` returns the route, so you can chain middleware or a name
-onto it. [Who can edit, and who can read](#who-can-edit-and-who-can-read)
-has more on what the route checks.
+`route.documents` gives you back the route, which means you can chain
+middleware or a name onto it like normal. If you want to know exactly what
+the route checks, that's covered in
+[Who can edit, and who can read](#who-can-edit-and-who-can-read).
 
 ### 5. Put an editor on the page
 
@@ -161,31 +167,35 @@ has more on what the route checks.
 npm install yrby-laravel yrby-client
 ```
 
-You need both, because `yrby-laravel` is built on
+You need both packages because `yrby-laravel` is built on top of
 [yrby-client](https://www.npmjs.com/package/yrby-client). `laravel-echo` and
-`pusher-js` come along as dependencies, but you don't configure them. The
-page gets Reverb's address from the document's route.
+`pusher-js` get installed as dependencies too, but you can leave them
+unconfigured, since the page gets Reverb's address from the document's
+route.
 
-Yjs is installed by your editor's Yjs binding (Tiptap's collaboration
-extension, for instance). If you're not using an editor, install `yjs` and
-`y-protocols` too.
+Neither package installs Yjs itself. Normally your editor's Yjs binding
+brings it in (Tiptap's collaboration extension does, for instance), but if
+you're using a document without an editor you'll need to install `yjs` and
+`y-protocols` yourself.
 
 #### React
 
-New Laravel Rust apps come with Inertia and React. Pass the document as a
-prop:
+New Laravel Rust apps come with Inertia and React, so we'll start there.
+Pass the document to your page as a prop:
 
 ```rust
 // the page's handler
 inertia::render("Post", props! { body => post.document("body"), user_name => &user.name })
 ```
 
-On the page it's a string, the document's URL, and you give it to
-`useDocument`. If you've used Echo's `useEcho`, this is the same idea. It
-opens the document on mount and closes it on unmount.
+By the time it reaches the page it's just a string - the document's URL -
+and you hand that to `useDocument`. If you've used Echo's `useEcho` it works
+the same way, opening the document when the component mounts and closing it
+again on unmount.
 
-You get a Yjs document back, so any editor with a Yjs binding works. Here's
-[Tiptap](https://tiptap.dev) with a toolbar, task lists and highlights:
+You get a regular Yjs document back, which means any editor with a Yjs
+binding will work with it. Here's a [Tiptap](https://tiptap.dev) editor with
+a toolbar, task lists and highlights:
 
 ```tsx
 // resources/js/pages/Post.tsx
@@ -273,23 +283,25 @@ function Toolbar({ editor }: { editor: TiptapEditor }) {
 }
 ```
 
-A few notes on that:
+There's a lot of Tiptap in there, but only three things come from yrby:
 
-- `document` is null until it has synced with the server. Wait for it before
-  mounting the editor, or the editor adds an empty paragraph of its own
-  above the stored content.
-- `refused` is the HTTP status if the app refused the document (`401` signed
-  out, `403` not allowed, `419` session expired), and `null` otherwise.
-- `user` is the name and color other people see on your cursor.
+- `document` is null until it has synced with the server. You'll want to
+  wait for it before mounting the editor, because otherwise the editor adds
+  an empty paragraph of its own above the stored content.
+- `refused` is the HTTP status if the app refused the document (`401` if
+  you're signed out, `403` if you're not allowed, `419` if the session
+  expired), and `null` the rest of the time.
+- `user` is the name and color that other people see on your cursor.
 
-The demo has this component at `/posts/1/react`. I've also run these steps
-in a fresh app from Laravel's skeleton
-([laravel/rust](https://github.com/laravel/rust)), and they were enough to
-get two browsers editing a post together.
+The demo has this same component at `/posts/1/react`. I also tried these
+steps on a brand new app from Laravel's skeleton
+([laravel/rust](https://github.com/laravel/rust)), and that was all it took
+to get two browsers editing a post together.
 
 #### Vue
 
-Same handler, and the same hook from `yrby-laravel/vue`:
+The handler doesn't change for Vue, and the hook is the same one, imported
+from `yrby-laravel/vue`:
 
 ```vue
 <!-- resources/js/pages/Post.vue -->
@@ -304,7 +316,6 @@ const { document, refused } = useDocument(() => props.body, { user });
 </script>
 
 <template>
-    <!-- `document` is null until it has synced. -->
     <Editor v-if="document" :document="document" :user="user" :editable="!refused" />
 </template>
 ```
@@ -328,7 +339,6 @@ const props = defineProps<{
 const editor = useEditor({
     editable: props.editable,
     extensions: [
-        // Collaboration has its own undo, so turn Tiptap's off.
         StarterKit.configure({ undoRedo: false }),
         Collaboration.configure({ document: props.document.doc }),
         CollaborationCaret.configure({ provider: props.document.provider, user: props.user }),
@@ -342,18 +352,19 @@ watch(() => props.editable, (editable) => editor.value?.setEditable(editable));
 </template>
 ```
 
-Here `document` and `refused` are refs. Passing the URL as a getter
-(`() => props.body`) reopens the document when the prop changes. A plain
-string or a ref works too.
+The difference is that `document` and `refused` are refs here. If you pass
+the URL as a getter (`() => props.body`) the document gets reopened whenever
+the prop changes, although a plain string or a ref works too.
 
 > [!NOTE]
-> `document` is a shallow ref. Keep it out of `reactive()` and `ref()`,
-> because Yjs documents break when Vue proxies them. You need Vue 3.3 or
-> later.
+> `document` is a shallow ref, and you'll want to keep it out of
+> `reactive()` and `ref()` because Yjs documents break when Vue proxies
+> them. This needs Vue 3.3 or later.
 
 #### Templates
 
-For server-rendered pages there's a tag. Pass the document to the view:
+If your pages are server-rendered templates there's no component to call a
+hook from, which is what the tag is for. Pass the document to the view:
 
 ```rust
 // the page's handler
@@ -363,20 +374,21 @@ Ok(view("post", data! {
 }))
 ```
 
-And put it where the editor goes:
+And then put the tag wherever the editor should go:
 
 ```html
 <!-- resources/views/post.html -->
 {{ yrby_document(body, user=user) }}
 ```
 
-That renders `<yrby-document src="/yrby/post/42/body" user="...">`. `user`
-is optional, and without it people show up as anonymous. Any other argument
-becomes an attribute, like
+That renders `<yrby-document src="/yrby/post/42/body" user="...">`. The
+`user` is optional (without it people just show up as anonymous). Any other
+argument you pass becomes an attribute on the tag, like
 `yrby_document(body, id="editor", class="prose")`.
 
-Then import the element and attach your editor once a document has synced.
-One listener handles every `<yrby-document>` in your app:
+From there you import the element and attach your editor once a document has
+synced. You only need to do this once, because the event bubbles up from
+every `<yrby-document>` on the page:
 
 ```js
 // resources/js/app.js
@@ -390,7 +402,6 @@ document.addEventListener("yrby:synced", ({ target, detail }) => {
   const editor = new Editor({
     element: target,
     extensions: [
-      // Collaboration has its own undo, so turn Tiptap's off.
       StarterKit.configure({ undoRedo: false }),
       Collaboration.configure({ document: detail.doc }),
       CollaborationCaret.configure({ provider: detail.provider, user: detail.user }),
@@ -409,30 +420,34 @@ document.addEventListener("yrby:synced", ({ target, detail }) => {
 | `yrby:refused` | Fires when the app refuses a request for the document. Syncing stops. `detail.status` is `401`, `403` or `419`. |
 | `element.current` | The same `detail`, for code that runs after the event. Undefined until synced. |
 
-- Both events bubble, so a listener on `document` also catches tags added
-  later.
-- The element is `inert` until it has synced, so nobody can type into it
-  early.
-- Custom elements are inline by default, so give it `display: block` in your
-  CSS.
-- If you've used yrby's Rails client, this is the same element. It takes a
-  `src` where Rails takes a signed `grant`.
+A few other things about the element:
 
-The demo's post page is a fuller version with a toolbar:
+- Both events bubble, which is also why a listener on `document` picks up
+  tags that get added to the page later.
+- The element stays `inert` until it has synced so that nobody can type into
+  it early.
+- Custom elements are inline by default, so you'll probably want to give it
+  `display: block` in your CSS.
+- If you've used yrby's Rails client this is the same element, except it
+  takes a `src` where the Rails one takes a signed `grant`.
+
+The demo's post page has a fuller version of this with a toolbar, in
 [`examples/demo/resources/js/editor.js`](examples/demo/resources/js/editor.js).
 
-If the document is served from a route you wrote yourself, pass the URL as a
-string: `data! { body => "/pad" }`. You'll need that for keyed documents
-(`yrby_laravel::document("pad")`), which don't have a URL of their own, and
-for anything you serve from `route.document` or your own handler.
+If you're serving a document from a route you wrote yourself, pass its URL
+to the view as a string instead (`data! { body => "/pad" }`). You'll need to
+do that for keyed documents like `yrby_laravel::document("pad")`, since they
+don't have a URL of their own, and for anything you serve from
+`route.document` or your own handler.
 
-The helper needs MiniJinja. If you've turned that off in `laravel-rust`, set
-`default-features = false` on `yrby-laravel` and write the tag by hand:
-`<yrby-document src="{{ body }}">`.
+The helper also depends on MiniJinja. If you've turned that off in
+`laravel-rust`, set `default-features = false` on `yrby-laravel` and write
+the tag by hand: `<yrby-document src="{{ body }}">`.
 
 #### Without a hook or a tag
 
-The hooks and the tag both call `openDocument`. You can call it yourself:
+The hooks and the tag are both just calling `openDocument` underneath, and
+you can call it yourself if you'd rather wire things up by hand:
 
 ```js
 import { Editor } from "@tiptap/core";
@@ -453,7 +468,6 @@ const { doc, provider } = openDocument(`/yrby/post/${postId}/body`, {
 const editor = new Editor({
   element,
   extensions: [
-    // Collaboration has its own undo, so turn Tiptap's off.
     StarterKit.configure({ undoRedo: false }),
     Collaboration.configure({ document: doc }),
     CollaborationCaret.configure({ provider, user }),
@@ -461,7 +475,7 @@ const editor = new Editor({
 });
 ```
 
-It returns:
+Here's what it gives you back:
 
 | Field | What it is |
 |---|---|
@@ -471,19 +485,21 @@ It returns:
 | `synced` | A promise that resolves once the document has synced. |
 | `close()` | Stops syncing, after sending anything still unsaved. |
 
-Requests are same-origin, so your session cookie is sent with them. The CSRF
-token is added for you, from the `XSRF-TOKEN` cookie or a `csrf-token` meta
-tag.
+The requests are same-origin, which means your session cookie gets sent
+along with them. The package also adds Laravel's CSRF token for you (it
+reads the `XSRF-TOKEN` cookie, or a `csrf-token` meta tag if there's no
+cookie).
 
-`onRefused(status)` is called when the app refuses a request with a `401`, a
-`403`, or a `419` if the session expired. Syncing stops at that point, and
-anything typed afterwards isn't saved.
+If the app refuses a request, `onRefused(status)` gets called with the
+`401`, `403` or `419`. Syncing stops at that point, and anything typed
+afterwards won't be saved.
 
-All the documents on a page share one Reverb connection. It's separate from
-your own Echo instance if you have one, so for now that's two connections.
+Every document on a page shares a single connection to Reverb. It's separate
+from your own Echo instance though, which means a page that already uses
+Echo will have two connections for now.
 
-If you want something lower level, `createLaravelConsumer` gives you a
-consumer for yrby-client's own API.
+And if you want to go a level lower, `createLaravelConsumer` gives you a
+consumer you can use with yrby-client's own API.
 
 ### 6. Run it
 
@@ -494,26 +510,29 @@ laravel reverb:start   # Reverb, in another terminal (or: cargo run -- reverb:st
 
 ## Who can edit, and who can read
 
-Opening a document and every change to it go through the document's route,
-which means your session, CSRF protection and policy. Guests get a `401`,
-users the policy rejects get a `403`, and a missing post is a `404`.
+Opening a document goes through the document's route, and so does every
+change to it. That means each request is checked against your session,
+Laravel's CSRF protection and your policy. Guests get a `401`, anyone the
+policy rejects gets a `403`, and a post that doesn't exist is a `404`.
 
-If someone is removed from the team while they have the page open, their
-next keystroke gets a `403`. It isn't saved or sent to anyone else.
+Because it's checked on every change, access can be taken away in the middle
+of a session. If someone is removed from the team while they have the page
+open, the next thing they type is refused with a `403`, and it isn't saved
+or sent to anyone else.
 
-Reading uses the same policy. Changes are broadcast on a private Reverb
-channel, and the only way to join it is with a signature from the document's
-route. You don't register the channel yourself.
+Reading works off the same policy. Changes are broadcast on a private Reverb
+channel, and the only way to join that channel is with a signature from the
+document's route.
 
-Checking on every change adds about a millisecond. I measured that for the
-session, user and post lookups, with database sessions on both Postgres and
-SQLite.
+In my testing, checking on every change added about a millisecond. That
+covers the session, user and post lookups, using database sessions on both
+Postgres and SQLite.
 
 ### Which documents a model has
 
-By default the route accepts any document name (letters, digits, `_` and
-`-`), so anyone who can edit a post can start a new document on it. To limit
-it to a fixed list:
+By default the route will accept any document name made of letters, digits,
+`_` and `-`, which means anyone who can edit a post can also start a new
+document on it. If you'd rather limit a model to a fixed list, declare it:
 
 ```rust
 impl Collaborative for Post {
@@ -522,12 +541,13 @@ impl Collaborative for Post {
 }
 ```
 
-Other names get a `404`, and a typo like `post.document("bdoy")` is an error
-rather than a new empty document.
+After that any other name gets a `404`, and a typo like
+`post.document("bdoy")` becomes an error rather than quietly creating a new,
+empty document.
 
 ### A document with its own URL or rule
 
-`route.document` registers one document at a URL you pick, with its own
+`route.document` registers a single document at a URL you pick, with its own
 policy method:
 
 ```rust
@@ -535,13 +555,15 @@ route.documents(PostPolicy::edit);
 route.document("/posts/{post}/review-notes", "review_notes", PostPolicy::review);
 ```
 
-Once a document has its own route, the shared route returns a `404` for it.
-Otherwise the shared route would be a way around the stricter rule.
+Once a document has a route of its own the shared route will return a `404`
+for it, because otherwise the shared route would be a way around your
+stricter rule.
 
-### When one policy method isn't enough
+### Writing the route yourself
 
-Both helpers are shorthand for a handler like this one. Write it yourself if
-you need more than one check, or a user from another guard:
+Both helpers are really just shorthand for a handler like the one below. You
+can write it yourself if you need more than one check, or a user from a
+different guard:
 
 ```rust
 // src/handlers/posts.rs
@@ -562,16 +584,17 @@ route.post("/posts/{post}/body", posts::body);
 
 > [!WARNING]
 > `sync` doesn't authorize anything. Whoever can reach it can read and
-> change the document, so authorize first.
+> change the document, so make sure you authorize before calling it.
 
-If the model also has `route.documents`, list the model's documents (as
-above) and leave this one out, or the shared route will serve it too.
+If the model also has `route.documents`, you'll want to list the model's
+documents (like in the section above) and leave this one off the list,
+otherwise the shared route will serve it too.
 
 ### A document that doesn't belong to a record
 
-`yrby_laravel::document(key)` gives you a document by key, for something
-like a shared pad or a document per room. It works the same as a record's
-document:
+Not every document belongs to a model. `yrby_laravel::document(key)` gives
+you a document by a key you choose, which is handy for a shared pad, or a
+document per room. Other than that it works the same as a record's document:
 
 ```rust
 route.post("/pad", |request: Request| async move {
@@ -581,14 +604,14 @@ route.post("/pad", |request: Request| async move {
 
 ## A record's documents
 
-A document's key is its record's morph name, id and attribute, like
-`post/42/body`. The same three values are stored in `y_documents` as
-`record_type`, `record_id` and `name`, which are the columns Laravel's
-polymorphic relationships expect.
+A document's key is made up of its record's morph name, id and attribute, so
+the body of post 42 is `post/42/body`. Those same three values are also
+stored in `y_documents` as `record_type`, `record_id` and `name`, which
+happen to be the columns Laravel's polymorphic relationships expect.
 
-That means you can set up a relationship to them. Laravel needs to know
-which models can be the parent, so you define a small model over yrby's
-table:
+That means you can set up a relationship between a record and its documents.
+Laravel needs to know which models can be the parent, so you define a small
+model of your own over yrby's table:
 
 ```rust
 // src/models.rs
@@ -633,19 +656,18 @@ let documents = post.documents().order_by(Document::id.asc()).get().await?;
 `name` is the attribute, so a post with a `body` and a `summary` has two
 documents.
 
-The model has no column for a document's contents, so loading the
-relationship doesn't load every snapshot. To read the contents use
-`post.document("body")`, which is covered next.
+The model has no column for a document's contents, which keeps loading the
+relationship from pulling in every snapshot. When you want the contents, use
+`post.document("body")` (covered in the next section).
 
-Deleting a record doesn't delete its documents. Call
-`post.document("body").forget()` when you delete one.
-
-Record keys have to be integers for now.
+There are a couple of limitations to know about. Deleting a record doesn't
+delete its documents - you'll need to call `post.document("body").forget()`
+yourself when you delete one. Record keys also have to be integers for now.
 
 ## Editing from the server
 
-`post.document("body")` works anywhere in your app, like a handler, a job or
-a command. There's nothing to inject.
+You can call `post.document("body")` from anywhere in your app (a handler, a
+job, a command) without injecting anything:
 
 ```rust
 use yrby_laravel::Collaborative;
@@ -662,10 +684,11 @@ post.document("body")
     .await?;
 ```
 
-`edit` gives your closure the current document. Whatever you change is
-stored and sent to every open editor, the same as a change from a browser.
+`edit` hands your closure the current document, and whatever you change
+inside it gets stored and sent to every open editor, the same as if it had
+come from a browser.
 
-Everything on the handle:
+Here's everything you can do with the handle:
 
 | On `post.document("body")` | What it does |
 |---|---|
@@ -680,21 +703,24 @@ Everything on the handle:
 | `.key()`, `.channel()` | Its key (`post/42/body`) and its Reverb channel. |
 | `.path()` | Where `route.documents` serves it (`/yrby/post/42/body`). Passing the document to a view or as a prop gives the page the same string. |
 
-- Getting the handle doesn't touch the database. Each method does when you
-  call it.
+A few things that are useful to know when working with it:
+
+- Getting the handle doesn't touch the database. The queries happen when you
+  call one of its methods.
 - You need `use yrby_laravel::Collaborative;` in scope to call
   `.document(...)`.
-- Use `yrby_laravel::yrs` for Yjs types, so you're on the same `yrs` version
-  as the package.
-- What's inside the document depends on the editor. Tiptap and ProseMirror
-  use an XML fragment, and a textarea binding uses a `Y.Text`.
-- None of these methods check permissions. They're meant for code that's
-  already authorized.
+- Use `yrby_laravel::yrs` for the Yjs types. That way you're always on the
+  same version of `yrs` as the package.
+- What's inside the document depends on your editor. Tiptap and ProseMirror
+  keep their content in an XML fragment, while a textarea binding uses a
+  `Y.Text`.
+- None of these methods check permissions, since they're meant for code
+  that's already authorized.
 
 ## Rendering without an editor
 
-You can render a document to HTML on the server, for something like a public
-page or an email. There's no Node or headless browser involved:
+You can also render a document to HTML on the server, say for a public page
+or an email, and you don't need Node or a headless browser to do it:
 
 ```rust
 use yrby_laravel::{Collaborative, ProseMirror};
@@ -703,8 +729,8 @@ let tiptap = ProseMirror::tiptap();
 let html = post.document("body").to_html(&tiptap).await?.unwrap_or_default();
 ```
 
-To render the same document more than once, load it once and pass it to the
-renderer:
+If you need more than one rendering of the same document, load it once and
+hand it to the renderer:
 
 ```rust
 let doc = post.document("body").y_doc().await?;
@@ -718,19 +744,21 @@ let text = tiptap.to_text(&doc).unwrap_or_default();
 | Another ProseMirror editor | `ProseMirror::new()` | Core ProseMirror nodes and marks |
 | A Lexical editor | `Lexical::new()` | Core Lexical nodes. Custom nodes need rules |
 
-- `to_text` returns plain text, one line per block. It's good for search or
-  previews.
-- Both return `None` if the document is empty, or was written by a different
-  kind of editor.
+- `to_text` returns plain text with one line per block, which works well for
+  search or previews.
+- Both return `None` if the document is empty, or if it was written by a
+  different kind of editor.
 - They read the editor's default root, which is `"default"` for Tiptap and
-  `"root"` for Lexical. `to_html_in(&doc, "content")` reads a different one.
+  `"root"` for Lexical. If yours is somewhere else,
+  `to_html_in(&doc, "content")` reads a different one.
 - Text and attribute values are escaped, so you can print the result as
-  markup in a view: `{{ body | safe }}`.
-- Renderers are cheap to clone and safe to share. Build one and reuse it.
+  markup in a view (`{{ body | safe }}`).
+- You can build a renderer once and reuse it, since cloning one is cheap and
+  they're safe to share.
 
-Custom node types need a rule, or they render as plain text.
-`tiptap.unknown_types(&doc)` tells you which types in a document don't have
-one.
+If you have custom node types they'll need a rule, otherwise they render as
+plain text. `tiptap.unknown_types(&doc)` will tell you which types in a
+document don't have one yet.
 
 ```rust
 use yrby_laravel::render::{Content, escape_attr};
@@ -746,16 +774,16 @@ let tiptap = ProseMirror::tiptap().node("callout", Content::Blocks, |node| {
 });
 ```
 
-The demo's `/posts/{post}/read` page uses this. The renderers are separate
-crates,
+The demo's `/posts/{post}/read` page is rendered this way. The renderers
+themselves are separate crates,
 [`prosemirror-yjs-html`](https://crates.io/crates/prosemirror-yjs-html) and
 [`lexical-yjs-html`](https://crates.io/crates/lexical-yjs-html). They're the
 same ones behind `Y::Tiptap` and `Y::Lexical` in yrby's Ruby gem, and their
-READMEs have more on rules.
+READMEs go into a lot more detail on rules.
 
 ## Encryption at rest
 
-Encryption is per attribute, set on the model:
+Encryption is turned on per attribute, on the model:
 
 ```rust
 // src/models.rs
@@ -766,32 +794,32 @@ impl Collaborative for Post {
 }
 ```
 
-Updates and snapshots for that document are then encrypted with Laravel's
-encrypter, using your `APP_KEY` and `APP_CIPHER`. Key rotation works like
-the rest of Laravel, so keys in `APP_PREVIOUS_KEYS` can still decrypt older
-documents.
+From then on, the updates and snapshots for that document are encrypted with
+Laravel's own encrypter, which means your `APP_KEY` and `APP_CIPHER`. Key
+rotation works the way it does in the rest of Laravel, with keys in
+`APP_PREVIOUS_KEYS` still able to decrypt older documents.
 
-Keyed documents don't have a model, so you call `.encrypted()` wherever the
-document is used:
+Keyed documents don't have a model to declare it on, so you call
+`.encrypted()` wherever the document is used instead:
 
 ```rust
 yrby_laravel::document("pad").encrypted().sync(&request).await
 ```
 
-Some details:
+Some things to know before you turn it on:
 
-- You can turn it on or off at any time. Existing documents stay readable,
-  and each one is rewritten under the current setting the next time it
-  compacts.
-- Encrypted values are tied to their document. A row copied to a different
-  document won't decrypt.
-- The state vector isn't encrypted. It has client ids and counters but no
-  content, and leaving it plain means someone can join without anything
-  being decrypted.
-- Encrypted values are about 2.4 times the size, because Laravel's encrypter
-  works on strings. I measured that on a 48 KB update.
-- This covers the database only. Changes still go through Reverb
-  unencrypted, so use TLS. Presence is never stored.
+- You can turn it on or off whenever you like. Existing documents stay
+  readable either way, and each one gets rewritten under the current setting
+  the next time it compacts.
+- An encrypted value is tied to its document. If you copy a row onto a
+  different document it won't decrypt.
+- The state vector is left unencrypted. It only holds client ids and
+  counters (no content), and leaving it plain means someone can join without
+  anything having to be decrypted.
+- Encrypted values come out about 2.4 times the size (that's what I got for
+  a 48 KB update), because Laravel's encrypter works on strings.
+- This only covers what's in the database. Changes still go through Reverb
+  unencrypted, so you'll want TLS there.
 
 ## Settings
 
@@ -805,12 +833,12 @@ Some details:
 | `fetch` | `openDocument` | the browser's | A `fetch` of your own, for a route on another origin or a client that isn't a browser. |
 | `connect` | `openDocument` | a Laravel Echo | Build the connection to Reverb yourself, from the address the route reports. |
 
-`useDocument` takes the same options as `openDocument`, except `onRefused`.
-It gives you `refused` instead.
+`useDocument` takes the same options as `openDocument` except for
+`onRefused`, which it turns into the `refused` value it returns.
 
 ## Coming from yrby's Rails gem
 
-How the Rails API maps over:
+If you already know yrby-rails, here's how its API maps over:
 
 | yrby-rails | yrby-laravel |
 |---|---|
@@ -829,16 +857,19 @@ How the Rails API maps over:
 | `Y::Decoder.text(state)` | `.to_text(&renderer)` |
 | `.key` | `.key()` |
 | A key-only document on `Y::DocumentChannel` | `yrby_laravel::document("pad")` |
-| `has_collaborative_document :body, channel: "..."` | Not here: [write the route yourself](#when-one-policy-method-isnt-enough) |
+| `has_collaborative_document :body, channel: "..."` | Not here: [write the route yourself](#writing-the-route-yourself) |
 | Any record key, through GlobalID | Integer keys only |
 
 ## Example apps
 
-- [`examples/minimal`](examples/minimal) has one model, one page and no
-  sign-in. It's about 90 lines of Rust and JavaScript.
+There are three example apps in the repository:
+
+- [`examples/minimal`](examples/minimal) is the smallest thing that works.
+  It has one model, one page and no sign-in, in about 90 lines of Rust and
+  JavaScript.
 - [`examples/live`](examples/live) is the app behind
-  [yrby.dev/laravel](https://yrby.dev/laravel). There's no sign-in, each
-  visitor gets a room, and it's rate limited.
+  [yrby.dev/laravel](https://yrby.dev/laravel). It has no sign-in. Each
+  visitor gets their own room, and it's rate limited.
 - [`examples/demo`](examples/demo) is the app in the GIF, with sign-in, a
   document per post and a policy.
 
@@ -856,91 +887,99 @@ cargo run -- reverb:start           # in another terminal
 ```
 
 Sign in as `ada@example.com` in one browser and `grace@example.com` in
-another. The password is `password`. Open "Team notes" in both.
-`mallory@example.com` is on a different team and gets a 403.
+another (the password for everyone is `password`), then open "Team notes" in
+both. `mallory@example.com` is on a different team and gets a 403 for that
+post.
 
-Things to try:
+Some things to try while you're in there:
 
-- "Add a note from the server" writes a paragraph into the post with
-  `post.document("body").edit`. It appears in every open editor.
-- `/posts/1/react` and `/posts/1/vue` are the same post using `useDocument`.
-  The main page uses the `<yrby-document>` tag.
+- "Add a note from the server" has the app write a paragraph into the post
+  using `post.document("body").edit`, and it shows up in every open editor.
+- `/posts/1/react` and `/posts/1/vue` are the same post as React and Vue
+  components using `useDocument`. The main page uses the `<yrby-document>`
+  tag.
 - `/posts/1/read` is the post rendered to HTML and plain text on the server.
-- Move Grace to another team while she has the page open
-  (`UPDATE users SET team_id = 2 WHERE email = 'grace@example.com'`). Her
-  next keystroke is refused, and her page says so.
+- To see the check on every change in action, move Grace to another team
+  while she has the page open
+  (`UPDATE users SET team_id = 2 WHERE email = 'grace@example.com'`). The
+  next thing she types is refused, and her page tells her so.
 
-`npm run record` in `js/` records the GIF at the top from this app.
+The GIF at the top was recorded from this app, with `npm run record` in
+`js/`.
 
 ## Tests
 
 Most of the testing is end to end, against the example apps.
 
-`npm run e2e:browser` drives the demo in Chromium with Playwright:
+`npm run e2e:browser` drives the demo in Chromium using Playwright, and
+checks that:
 
-- guests are sent to log in, then land back on the post
+- guests get sent to log in, and land back on the post afterwards
 - two people see each other's typing, cursors and names
-- a server `edit` shows up in both editors
-- the tag, React and Vue pages sync with each other, and the React and Vue
-  pages keep syncing after a remount
+- an `edit` from the server shows up in both editors
+- the tag, React and Vue pages all sync with each other, and the React and
+  Vue pages keep syncing after a remount
 - removing the tag removes the editor
 - the server-rendered HTML matches Tiptap's own, including task lists and
   highlights
 - a reload brings the document back from the database
-- someone removed from the team mid-session has their next keystroke refused
+- someone removed from the team mid-session has their next change refused
 - someone on another team can't load the page or the document
 
-`npm run e2e:live` runs the live demo the way it's deployed, behind a proxy
-with the app and Reverb under paths of one origin. It checks that a visitor
-gets a room, two windows can edit it, no cookies are set, idle rooms are
-deleted and oversized rooms are refused.
+`npm run e2e:live` runs the live demo the way it's deployed, which is behind
+a proxy with the app and Reverb under paths of a single origin. It checks
+that a visitor gets a room, that two windows can edit it, that no cookies
+get set, and that idle rooms are deleted and oversized ones are refused.
 
-`npm run e2e` uses Node clients. It covers catching up after a disconnect,
-large pastes and compaction. It also checks access. Guests, members of other
-teams, requests without a CSRF token and people who just left the team are
-all refused.
+`npm run e2e` uses Node clients instead of browsers. It covers catching up
+after a disconnect, large pastes and compaction, and it also checks access,
+making sure guests, members of other teams, requests without a CSRF token
+and people who just left the team are all refused.
 
-`cargo test` covers the crate by itself on all four databases. That's the
-routes' responses, document names, the `yrby_document` tag, Reverb's channel
-signatures, server edits, rendering, encryption, compaction and storage.
+`cargo test` covers the crate by itself on all four databases. That's what
+the routes respond with, which document names are allowed, the
+`yrby_document` tag, Reverb's channel signatures, server edits, rendering,
+encryption, compaction and storage.
 
 CI runs the end-to-end suites on SQLite and Postgres, and the Node suite on
-MySQL and MariaDB as well.
-
-I've only tested in Chromium, on `localhost` over plain HTTP.
+MySQL and MariaDB as well. So far I've only tested in Chromium, and only on
+`localhost` over plain HTTP.
 
 ## How it works
 
-Reverb speaks the Pusher protocol, where the server doesn't see what clients
-send over the socket. So the browser sends changes over HTTP, and your app
+Reverb speaks the Pusher protocol, and in that protocol the server never
+sees what a client sends over its socket. That rules out sending changes
+over the WebSocket, so the browser sends them over HTTP instead and your app
 broadcasts them through Reverb.
 
-It all goes through the document's route, as one of three operations:
+Everything goes through the document's route, as one of three operations:
 
 - `{"op": "open"}` returns the document's private channel, the server's half
   of the sync handshake, and your Reverb server's address and public key.
-  The page connects to Reverb with those.
+  The page uses those to connect to Reverb.
 - `{"op": "subscribe", "socket_id": ...}` signs the socket's subscription to
-  the channel, like `/broadcasting/auth` does for your own channels. Reverb
-  won't let a socket into a private channel without it.
+  the channel, the same way `/broadcasting/auth` does for your own channels.
+  Reverb won't let a socket into a private channel without it.
 - `{"op": "message", "data": ...}` stores a change, broadcasts it to
-  everyone but the sender, and acknowledges it.
+  everyone but the sender, and then acknowledges it.
 
-Authorizing on each request is the usual way in Laravel. Livewire does it
-too, re-running a page's `auth` and `can:` middleware on every update.
-yrby's Rails engine uses signed grants instead, because its changes go over
-a long-lived socket and there's no new request to check.
+Checking authorization on every request is how Laravel normally does things
+anyway. Livewire, for example, re-runs a page's `auth` and `can:` middleware
+on every update. yrby's Rails engine uses signed grants instead, because its
+changes travel over a long-lived socket where there's no new request to
+check.
 
-Storage is two tables, `y_documents` and `y_document_updates`, with the same
-layout as yrby's Rails engine.
+For storage there are two tables, `y_documents` and `y_document_updates`,
+laid out the same way as in yrby's Rails engine.
 
-[docs/internals.md](docs/internals.md) goes through the Rust code: the
-provider, the store-relay-ack order, compaction and the Reverb relay.
+If you want to dig into the Rust code,
+[docs/internals.md](docs/internals.md) walks through the provider, the
+store-relay-ack order, compaction and the Reverb relay.
 
 ## Development
 
-You need Rust 1.99, which `rust-toolchain.toml` pins. The crate needs a
-database driver feature to build by itself:
+You'll need Rust 1.99, which is pinned in `rust-toolchain.toml`. The crate
+also needs a database driver feature to build by itself:
 
 ```sh
 cargo test --features sqlite
@@ -957,25 +996,26 @@ LATENCY=1 npm run e2e          # also time keystrokes between two clients
 
 ## Not done yet
 
-- Reading isn't cut off right away. Someone who loses access can't write on
-  their next change, but they keep receiving other people's changes until
-  their socket reconnects or they try to write. Reverb only checks the
-  channel on subscribe.
-- A refused page doesn't recover. After a `401` or `419` the person has to
-  sign in and reload, and anything typed after the refusal is lost.
+- Losing access doesn't stop someone from reading right away. Their next
+  change is refused, but they'll keep receiving other people's changes until
+  their socket reconnects or they try to write, because Reverb only checks
+  the channel when someone subscribes.
+- There's no recovery yet once a page has been refused. After a `401` or
+  `419` the person has to sign in and reload, and anything they typed after
+  the refusal is lost.
 - I've only tried session sign-in. The route can use any of Laravel's
-  authentication, so a mobile app with tokens should work, but it's
-  untested.
+  authentication, so a mobile app with tokens should work, but I haven't
+  tested it.
 - If you use yrby-client directly through `createLaravelConsumer`, someone
   who joins late can wait up to 15 seconds to see who's already there.
-  `openDocument` works around it until
+  `openDocument` works around that until
   [jpcamara/yrby#147](https://github.com/jpcamara/yrby/pull/147) is
   released.
-- Reverb in production is untested. `reverb:start` is one process, and
-  Laravel's docs recommend managed Reverb on Laravel Cloud. yrby.dev runs
-  `reverb:start` behind a proxy, which is fine for a demo.
-- A page that uses Echo for other things ends up with two connections to
-  Reverb.
+- Reverb in production is untested. `reverb:start` is a single process, and
+  Laravel's docs recommend managed Reverb on Laravel Cloud for production.
+  yrby.dev runs `reverb:start` behind a proxy, which is fine for a demo.
+- A page that already uses Echo for other things ends up with two
+  connections to Reverb.
 
 ## License
 

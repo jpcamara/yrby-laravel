@@ -11,6 +11,12 @@ import { healthy, sleep, start, verbose } from "./harness.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = path.resolve(here, "../../examples/demo");
+// E2E_APP=php runs the same demo on Laravel (PHP): php/example, in a
+// container built from php/Dockerfile. It needs docker.
+const PHP = process.env.E2E_APP === "php";
+const IMAGE = "yrby-laravel-php";
+const CONTAINER = `yrby-laravel-php-e2e-${process.pid}`;
+const PHP_SQLITE = "/app/database/database.sqlite";
 const TARGET = process.env.CARGO_TARGET_DIR || path.join(app, "target");
 const HTTP_PORT = Number(process.env.HTTP_PORT || 5171);
 export const WS_PORT = Number(process.env.WS_PORT || 8171);
@@ -34,6 +40,7 @@ const DATABASE_URL = {
 // The scripts end with process.exit, so clean up there.
 process.on("exit", () => {
   rmSync(scratch, { recursive: true, force: true });
+  if (PHP) try { execFileSync("docker", ["rm", "-f", CONTAINER], { stdio: "ignore" }); } catch {}
   if (BACKEND === "postgres") psql("postgres", `DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`);
   if (MYSQL) mysql("", `DROP DATABASE IF EXISTS ${DATABASE}`);
 });
@@ -85,6 +92,10 @@ function mysqlRows(query) {
 }
 /** Rows from the app's database, read directly. Numbers may come back as strings. */
 export const sql = (query) => {
+  if (PHP) {
+    const out = execFileSync("docker", ["exec", CONTAINER, "sqlite3", "-json", "-cmd", ".timeout 5000", PHP_SQLITE, query], { encoding: "utf8" }).trim();
+    return out ? JSON.parse(out) : [];
+  }
   if (MYSQL) return mysqlRows(query);
   if (BACKEND === "postgres") return JSON.parse(psql(DATABASE, `SELECT coalesce(json_agg(t), '[]') FROM (${query}) t`));
   // The app writes to the same file on every request (its sessions live
@@ -94,6 +105,7 @@ export const sql = (query) => {
 };
 /** Run a statement that changes the app's database. */
 export const exec = (statement) => {
+  if (PHP) return void execFileSync("docker", ["exec", CONTAINER, "sqlite3", "-cmd", ".timeout 5000", PHP_SQLITE, statement]);
   if (MYSQL) mysql(DATABASE, statement);
   else if (BACKEND === "postgres") psql(DATABASE, statement);
   // The app is writing to the same file, so wait for the lock.
@@ -105,6 +117,7 @@ export const documentId = (post) => `(SELECT id FROM y_documents WHERE ${KEY} = 
 
 /** Build the demo (and its page's JavaScript when `page` is set), then migrate, seed and start it. */
 export async function startApp({ page = false } = {}) {
+  if (PHP) return startPhp({ page });
   console.log("building examples/demo...");
   execFileSync("cargo", ["build", "-q"], { cwd: app, stdio: "inherit", env: { ...process.env, CARGO_TARGET_DIR: TARGET } });
   if (page) {
@@ -121,6 +134,36 @@ export async function startApp({ page = false } = {}) {
   start("app", binary, [], { cwd: app, env });
   await healthy(`${APP}/up`);
   await sleep(500);
+}
+
+/** The demo on Laravel (PHP): build its image, then run the app and Reverb in one container. */
+async function startPhp({ page }) {
+  const root = path.resolve(here, "../..");
+  // The pages load the same JavaScript bundle the Laravel Rust demo serves.
+  if (page) {
+    execFileSync("npm", ["install", "--silent"], { cwd: app, stdio: "inherit" });
+    execFileSync("npm", ["run", "-s", "build"], { cwd: app, stdio: "inherit" });
+  }
+  console.log("building the Laravel (PHP) demo image...");
+  execFileSync("docker", ["build", "-q", "-f", "php/Dockerfile", "-t", IMAGE, "."], { cwd: root, stdio: verbose ? "inherit" : ["ignore", "ignore", "inherit"] });
+  const { DATABASE_URL: _, ...shared } = env;
+  const vars = {
+    ...shared,
+    DB_CONNECTION: "sqlite",
+    CACHE_STORE: "array",
+    REVERB_SERVER_HOST: "0.0.0.0",
+    SERVER_HOST: "0.0.0.0",
+    // `artisan serve` handles one request at a time unless told otherwise.
+    PHP_CLI_SERVER_WORKERS: "8",
+  };
+  start("app", "docker", [
+    "run", "--rm", "--name", CONTAINER,
+    "-p", `${HTTP_PORT}:${HTTP_PORT}`, "-p", `${WS_PORT}:${WS_PORT}`,
+    ...Object.entries(vars).flatMap(([name, value]) => ["-e", `${name}=${value}`]),
+    IMAGE,
+  ]);
+  await healthy(`${APP}/up`, 60_000);
+  await sleep(1_000);
 }
 
 /**

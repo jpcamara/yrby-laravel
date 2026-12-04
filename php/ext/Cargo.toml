@@ -1,0 +1,19 @@
+[package]
+name = "yrby-php"
+description = "yrby's Yjs sync and storage rules as a PHP extension"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[lib]
+name = "yrby"
+crate-type = ["cdylib"]
+
+[dependencies]
+ext-php-rs = "0.17"
+yrby-core = "0.1.0"
+prosemirror-yjs-html = "0.3.0"
+lexical-yjs-html = "0.3.0"

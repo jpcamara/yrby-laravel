@@ -1,0 +1,28 @@
+{
+    "name": "jpcamara/yrby-laravel",
+    "description": "Collaborative documents for Laravel: Yjs sync over HTTP and Reverb, stored in your app's database",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.2",
+        "ext-yrby": "*",
+        "illuminate/broadcasting": ">=11.0",
+        "illuminate/database": ">=11.0",
+        "illuminate/http": ">=11.0",
+        "illuminate/routing": ">=11.0",
+        "illuminate/support": ">=11.0",
+        "illuminate/view": ">=11.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Yrby\\Laravel\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Yrby\\Laravel\\YrbyServiceProvider"
+            ]
+        }
+    }
+}

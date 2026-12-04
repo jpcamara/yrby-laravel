@@ -39,6 +39,9 @@ const RATE = Number(process.env.SOAK_RATE || 4); // changes per client per secon
 const SEED = Number(process.env.SOAK_SEED || Date.now() % 1_000_000);
 const MAX_CHARS = Number(process.env.SOAK_MAX_CHARS || 0);
 const PRELOAD = Number(process.env.SOAK_PRELOAD || 0);
+// The most rows a tail may hold: the package's row limit, unless the size
+// of the tail is being ignored, when it is the row count that compacts.
+const TAIL_LIMIT = Number(process.env.YRBY_COMPACT_PERCENT ?? 10) === 0 ? COMPACT_EVERY : Number(process.env.YRBY_COMPACT_AT_MOST || 1024);
 const STEADY = !!process.env.SOAK_STEADY;
 const READS = !!process.env.SOAK_READS;
 // Team 1's posts, which Ada and Grace may edit: the two the demo seeds, and
@@ -378,7 +381,7 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
     const notes = counts.reviews[post] ?? 0;
     check(`post ${post}: every client has the ${notes} notes the server added`, here.every((client) => client.doc.getXmlFragment("default").length === notes));
     check(`post ${post}: the tail is being folded into the snapshot (${database.tail} rows, ${(database.snapshot / 1024).toFixed(0)} KB snapshot)`,
-      READS || (database.snapshot > 0 && database.tail < COMPACT_EVERY + CLIENTS));
+      READS || (database.snapshot > 0 && database.tail < TAIL_LIMIT + CLIENTS));
     sizes.push(`post ${post}: ${text(first).length} characters showing, ${(database.bytes / 1024).toFixed(0)} KB stored, ${(database.rebuilt / 1024).toFixed(0)} KB if the document were rebuilt and encoded again`);
 
     const mine = departed.filter((client) => client.post === post);

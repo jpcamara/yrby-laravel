@@ -139,47 +139,51 @@ impl DatabaseStore {
         self
     }
 
-    /// Whether a tail of `rows` rows is worth rewriting the snapshot for.
-    async fn due(&self, id: i64, rows: u64) -> Result<bool, StoreError> {
-        if rows < self.compact_every.unsigned_abs() {
-            return Ok(false);
-        }
-        if self.compact_percent == 0 || rows >= self.compact_at_most.unsigned_abs() {
-            return Ok(true);
-        }
-        // SUM gives MySQL a decimal, which doesn't read as an integer.
+    /// Whether the document's tail is worth rewriting its snapshot for: it
+    /// has `compact_every` rows, and has reached `compact_percent` of the
+    /// snapshot's size or `compact_at_most` rows. One statement, since it
+    /// runs on every append. The length of a stored value is read without
+    /// reading the value.
+    async fn due(&self, id: i64) -> Result<bool, StoreError> {
+        let (every, percent, at_most) = (
+            self.compact_every,
+            self.compact_percent,
+            self.compact_at_most,
+        );
+        // MySQL casts to SIGNED where the others cast to BIGINT.
         let mysql = matches!(
             db::default_connection().map_err(error)?.driver(),
             Driver::MySql | Driver::MariaDb
         );
-        let tail = if mysql {
+        let due = if mysql {
             db::query!(
-                "SELECT CAST(COALESCE(SUM(LENGTH(payload)), 0) AS SIGNED) FROM y_document_updates WHERE document_id = {id}"
+                "SELECT CAST(CASE
+                     WHEN tail.n < {every} THEN 0
+                     WHEN tail.n >= {at_most} THEN 1
+                     WHEN tail.bytes * 100 >= COALESCE((SELECT LENGTH(state) FROM y_documents WHERE id = {id}), 0) * {percent} THEN 1
+                     ELSE 0
+                 END AS SIGNED)
+                 FROM (SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(payload)), 0) AS bytes
+                       FROM y_document_updates WHERE document_id = {id}) tail"
             )
             .scalar::<i64>()
             .await
         } else {
             db::query!(
-                "SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM y_document_updates WHERE document_id = {id}"
+                "SELECT CAST(CASE
+                     WHEN tail.n < {every} THEN 0
+                     WHEN tail.n >= {at_most} THEN 1
+                     WHEN tail.bytes * 100 >= COALESCE((SELECT LENGTH(state) FROM y_documents WHERE id = {id}), 0) * {percent} THEN 1
+                     ELSE 0
+                 END AS BIGINT)
+                 FROM (SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(payload)), 0) AS bytes
+                       FROM y_document_updates WHERE document_id = {id}) tail"
             )
             .scalar::<i64>()
             .await
         }
-        .map_err(error)?
-        .unwrap_or(0);
-        // The length of a stored value is read without reading the value.
-        let snapshot = if mysql {
-            db::query!("SELECT CAST(COALESCE(SUM(LENGTH(state)), 0) AS SIGNED) FROM y_documents WHERE id = {id}")
-                .scalar::<i64>()
-                .await
-        } else {
-            db::query!("SELECT COALESCE(SUM(LENGTH(state)), 0) FROM y_documents WHERE id = {id}")
-                .scalar::<i64>()
-                .await
-        }
-        .map_err(error)?
-        .unwrap_or(0);
-        Ok(tail.saturating_mul(100) >= snapshot.saturating_mul(self.compact_percent))
+        .map_err(error)?;
+        Ok(due == Some(1))
     }
 
     /// Encrypt what this store writes from now on.
@@ -486,12 +490,7 @@ impl DocumentStore for DatabaseStore {
             .map_err(error)?;
 
         // The trigger is at-or-over: concurrent appends can jump past it.
-        let rows = db::table(UPDATES)
-            .filter(col("document_id").eq(id))
-            .count()
-            .await
-            .map_err(error)?;
-        if self.due(id, rows).await? {
+        if self.due(id).await? {
             // The update is already durable, so the append has succeeded. A
             // failed compaction only leaves the tail longer; the next append
             // over the threshold tries again.

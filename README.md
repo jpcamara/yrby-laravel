@@ -825,12 +825,76 @@ Some things to know before you turn it on:
 - This only covers what's in the database. Changes still go through Reverb
   unencrypted, so you'll want TLS there.
 
+## An insert-only log on Postgres
+
+When a document compacts, the changes it merged are deleted, and on Postgres
+a deleted row stays on disk until autovacuum clears it. Most of the time
+that's fine. But a long-running transaction anywhere in the database, such
+as a report or a backup, stops autovacuum from clearing anything deleted
+after it began, and `y_document_updates` then grows for as long as that
+transaction stays open.
+
+On Postgres 13 or later you can keep the table as an insert-only log
+instead. Add a migration of your own that calls `install`:
+
+```rust
+// database/migrations/2026_12_10_000000_insert_only_y_document_updates.rs
+use laravel::db::AnyTransaction;
+
+pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    yrby_laravel::insert_only_log::install(tx).await
+}
+```
+
+The migration rebuilds the table as two partitions, keeps the rows that are
+in it, and from then on records the transaction that wrote each row. A
+compaction no longer deletes anything. It records which rows it read, as the
+Postgres snapshot it read them under, and reads skip the rows that snapshot
+saw. A change whose transaction was still open isn't in the snapshot, so it
+stays until the next compaction.
+
+Every 4,096 changes the log rotates. The rows in the older partition that
+haven't been merged yet are copied into the current one, and the older one
+is truncated, which leaves no dead rows behind. A rotation waits at most 50
+milliseconds for the older partition, and if it's still busy the rotation
+is left for a later change. You can also rotate from a scheduled job:
+
+```rust
+yrby_laravel::insert_only_log::rotate().await?;
+```
+
+Some things to know before you turn it on:
+
+- Restart the app after the migration, as a deploy normally does. The store
+  looks at the table once and remembers what it found. A process that
+  started before the migration keeps deleting what it merges, which the log
+  allows.
+- On any other database `install` does nothing, so an app that also runs on
+  SQLite can keep the migration.
+- The log tracks rows by transaction id, and those belong to one Postgres
+  cluster. After the database moves to another one (a dump and restore or a
+  logical replication cutover, for example), compactions and rotations fail
+  with `insert_only_log::OtherCluster` until a migration calls
+  `insert_only_log::adopt(tx)`. Documents still load and save in the
+  meantime, they just stop compacting. A physical replica or a failover is
+  the same cluster, and needs nothing.
+- Compactions and rotations need `READ COMMITTED`, which is Postgres's
+  default, and refuse to run in a transaction with another isolation level.
+- A compaction never counts rows written by its own transaction as merged,
+  and an append inside a transaction doesn't rotate. So in tests that use
+  `refresh_database`, where a whole test is one transaction, the tail only
+  grows.
+- `insert_only_log::uninstall(tx)`, from a later migration, goes back to
+  the plain table.
+
 ## Settings
 
 | Setting | Where | Default | What it does |
 |---|---|---|---|
 | `DocumentOptions::encrypted()` | the model | off | Encrypt one attribute's document at rest. See above. |
 | `YRBY_COMPACT_EVERY` | `.env` | `64` | How many changes a document collects before they're merged into its snapshot. |
+| `YRBY_ROTATE_LOG_EVERY` | `.env` | `4096` | With the [insert-only log](#an-insert-only-log-on-postgres), how many changes go by between rotations. `0` leaves rotation to `insert_only_log::rotate`. |
+| `YRBY_ROTATE_LOCK_TIMEOUT` | `.env` | `50` | With the insert-only log, how many milliseconds a rotation waits for the older partition. |
 | `YRBY_REVERB_URL` | `.env` | none | The URL browsers use for Reverb, if it's different from the one your app uses. For example behind a proxy or under a path, like `https://example.com/reverb`. |
 | `onRefused` | `openDocument` | none | Called with the HTTP status when the app refuses a request for the document. |
 | `headers` | `openDocument` | none | Extra headers on the requests to the document's route. |
@@ -861,6 +925,8 @@ If you already know yrby-rails, here's how its API maps over:
 | `Y::Decoder.text(state)` | `.to_text(&renderer)` |
 | `.key` | `.key()` |
 | A key-only document on `Y::DocumentChannel` | `yrby_laravel::document("pad")` |
+| `rails generate yrby:insert_only_log` | `insert_only_log::install(tx)` in [a migration of your own](#an-insert-only-log-on-postgres) |
+| `Y::Document.rotate_log!`, `Y::Document.adopt_log!` | `insert_only_log::rotate()`, `insert_only_log::adopt(tx)` |
 | `has_collaborative_document :body, channel: "..."` | Not here: [write the route yourself](#writing-the-route-yourself) |
 | Any record key, through GlobalID | Integer keys only |
 
@@ -943,7 +1009,10 @@ and people who just left the team are all refused.
 `cargo test` covers the crate by itself on all four databases. That's what
 the routes respond with, which document names are allowed, the
 `yrby_document` tag, Reverb's channel signatures, server edits, rendering,
-encryption, compaction and storage.
+encryption, compaction and storage. On Postgres it also covers the
+insert-only log, in `tests/insert_only_log.rs`. Those tests hold
+transactions open on connections of their own, so each one creates a
+database and drops it again.
 
 `npm run soak` is the long one, and it isn't part of CI. It puts a few dozen
 clients on two documents for minutes at a time, typing, deleting, pasting,
@@ -1002,6 +1071,7 @@ npm run e2e                    # Node clients against examples/demo, on SQLite
 npm run e2e:browser            # real browser pages (npx playwright install chromium)
 E2E_DB=postgres npm run e2e    # either one on Postgres at PG_URL
 E2E_DB=mysql npm run e2e       # or on MySQL at MYSQL_URL (E2E_DB=mariadb for MariaDB)
+E2E_DB=postgres E2E_INSERT_ONLY_LOG=1 npm run e2e    # Postgres with the insert-only log (the soak takes it too)
 LATENCY=1 npm run e2e          # also time keystrokes between two clients
 E2E_RELEASE=1 npm run soak     # a few minutes under load, with an optimized build
 ```

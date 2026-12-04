@@ -271,25 +271,41 @@ impl DatabaseStore {
     async fn compact_from(&self, document_id: i64, at_least: usize) -> Result<(), StoreError> {
         db::transaction(async |tx| {
             // One compaction of a document at a time. The others wait here.
-            let key = if matches!(tx.driver(), Driver::Sqlite) {
+            let key = match tx.driver() {
                 // SQLite has no row locks, and a transaction that starts by
                 // reading can't count on writing later: if another writes
                 // first, SQLite refuses the second outright. A write that
                 // changes nothing takes the write lock now, so compactions
                 // queue up for it and none is thrown away after its merge.
-                db::query!("UPDATE y_documents SET id = id WHERE id = {document_id}")
-                    .update()
-                    .await?;
-                db::table(DOCUMENTS)
-                    .filter(col("id").eq(document_id))
-                    .value::<String>("key")
+                Driver::Sqlite => {
+                    db::query!("UPDATE y_documents SET id = id WHERE id = {document_id}")
+                        .update()
+                        .await?;
+                    db::table(DOCUMENTS)
+                        .filter(col("id").eq(document_id))
+                        .value::<String>("key")
+                        .await?
+                }
+                // An append checks its row's foreign key, which takes a
+                // shared lock on the document's key. FOR UPDATE conflicts
+                // with that, so every append to a document would wait out
+                // its compaction. FOR NO KEY UPDATE keeps other compactions
+                // out and lets appends through: a compaction changes the
+                // snapshot, never the key.
+                Driver::Postgres => {
+                    db::query!(
+                        "SELECT key FROM y_documents WHERE id = {document_id} FOR NO KEY UPDATE"
+                    )
+                    .scalar::<String>()
                     .await?
-            } else {
-                db::table(DOCUMENTS)
-                    .filter(col("id").eq(document_id))
-                    .lock_for_update()
-                    .value::<String>("key")
-                    .await?
+                }
+                _ => {
+                    db::table(DOCUMENTS)
+                        .filter(col("id").eq(document_id))
+                        .lock_for_update()
+                        .value::<String>("key")
+                        .await?
+                }
             };
             let Some(key) = key else {
                 return Ok(());

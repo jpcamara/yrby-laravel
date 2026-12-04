@@ -39,6 +39,9 @@ const RATE = Number(process.env.SOAK_RATE || 4); // changes per client per secon
 const SEED = Number(process.env.SOAK_SEED || Date.now() % 1_000_000);
 const MAX_CHARS = Number(process.env.SOAK_MAX_CHARS || 0);
 const PRELOAD = Number(process.env.SOAK_PRELOAD || 0);
+// The most rows a tail may hold: the package's row limit, unless the size
+// of the tail is being ignored, when it is the row count that compacts.
+const TAIL_LIMIT = Number(process.env.YRBY_COMPACT_PERCENT ?? 10) === 0 ? COMPACT_EVERY : Number(process.env.YRBY_COMPACT_AT_MOST || 1024);
 const STEADY = !!process.env.SOAK_STEADY;
 const READS = !!process.env.SOAK_READS;
 // Team 1's posts, which Ada and Grace may edit: the two the demo seeds, and
@@ -378,7 +381,7 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
     const notes = counts.reviews[post] ?? 0;
     check(`post ${post}: every client has the ${notes} notes the server added`, here.every((client) => client.doc.getXmlFragment("default").length === notes));
     check(`post ${post}: the tail is being folded into the snapshot (${database.tail} rows, ${(database.snapshot / 1024).toFixed(0)} KB snapshot)`,
-      READS || (database.snapshot > 0 && database.tail < COMPACT_EVERY + CLIENTS));
+      READS || (database.snapshot > 0 && database.tail < TAIL_LIMIT + CLIENTS));
     sizes.push(`post ${post}: ${text(first).length} characters showing, ${(database.bytes / 1024).toFixed(0)} KB stored, ${(database.rebuilt / 1024).toFixed(0)} KB if the document were rebuilt and encoded again`);
 
     const mine = departed.filter((client) => client.post === post);
@@ -406,6 +409,8 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
 
   // With RUST_LOG=info,yrby_laravel=debug the app says when it compacts.
   const compactions = [...logOf("app").matchAll(/\[yrby\] compacting.*?rows[=:]\s*(\d+)|rows[=:]\s*(\d+).*?\[yrby\] compacting/g)].map((match) => Number(match[1] ?? match[2]));
+  // Each one rewrites its whole snapshot, so this is what the changes cost to store.
+  const rewritten = [...logOf("app").matchAll(/\[yrby\] compacting.*?bytes[=:]\s*(\d+)/g)].reduce((sum, match) => sum + Number(match[1]), 0);
   const failedCompactions = logOf("app").split("\n").filter((line) => line.includes("compaction failed")).length;
   check(`no compaction failed${failedCompactions ? ` (${failedCompactions} did)` : ""}`, failedCompactions === 0);
 
@@ -416,10 +421,16 @@ await run(`${CLIENTS} clients soaked ${POSTS.length} documents for ${SECONDS}s (
   console.log(`  ${counts.inserts} inserts, ${counts.deletes} deletes, ${counts.pastes} pastes, ${counts.offline} drops offline, ${counts.replaced} documents closed and another opened, ${Object.values(counts.reviews).reduce((a, b) => a + b, 0)} server edits`);
   if (compactions.length) {
     const rows = compactions.reduce((sum, n) => sum + n, 0);
-    console.log(`  ${compactions.length} compactions, ${(rows / compactions.length).toFixed(1)} rows each on average (threshold ${COMPACT_EVERY}), ${compactions.filter((n) => n < COMPACT_EVERY).length} of them under the threshold`);
+    console.log(`  ${compactions.length} compactions, ${(rows / compactions.length).toFixed(1)} rows each on average (threshold ${COMPACT_EVERY}), ${compactions.filter((n) => n < COMPACT_EVERY).length} of them under the threshold` +
+      (rewritten ? `, ${(rewritten / 1024 / 1024).toFixed(0)} MB of snapshots rewritten (${(rewritten / 1024 / changes).toFixed(1)} KB per change)` : ""));
   }
   if (failedCompactions) console.log(`  ${failedCompactions} compactions failed and were left for a later change`);
   for (const line of sizes) console.log(`  ${line}`);
+  if (BACKEND === "postgres") {
+    // What the tables take on disk, dead rows included, before autovacuum gets to them.
+    const [disk] = sql("SELECT pg_total_relation_size('y_documents') AS documents, pg_total_relation_size('y_document_updates') AS updates");
+    console.log(`  on disk: y_documents ${(disk.documents / 1024 / 1024).toFixed(1)} MB, y_document_updates ${(disk.updates / 1024 / 1024).toFixed(1)} MB`);
+  }
   console.log(`  a request:              ${spread(http.ms)}`);
   console.log(`  seen by someone else:   ${spread(latency.relay)}`);
   console.log(`  acknowledged (stored):  ${spread(latency.ack)}`);

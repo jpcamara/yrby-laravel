@@ -25,15 +25,31 @@ pub struct Document {
 
 const DOCUMENT_COLUMNS: [&str; 5] = ["id", "key", "record_type", "record_id", "name"];
 
-/// How many tail rows trigger a compaction, as in yrby-rails.
+/// The fewest tail rows a compaction folds, as in yrby-rails.
 pub const DEFAULT_COMPACT_EVERY: i64 = 64;
+
+/// How large the tail has to be before it is folded, as a percentage of
+/// the snapshot it is folded into.
+pub const DEFAULT_COMPACT_PERCENT: i64 = 10;
+
+/// The most rows a tail holds, however small they are.
+pub const DEFAULT_COMPACT_AT_MOST: i64 = 1024;
 
 const DOCUMENTS: &str = "y_documents";
 const UPDATES: &str = "y_document_updates";
 
-/// An append inserts one tail row. Once a document has `compact_every` rows,
-/// the append also compacts: under a row lock, it merges the snapshot with
-/// every row it read and deletes exactly those rows. A row past a causal gap
+/// An append inserts one tail row, and compacts when the tail is due: under
+/// a row lock, it merges the snapshot with every row it read and deletes
+/// exactly those rows.
+///
+/// A compaction rewrites the whole snapshot, so how often it runs is what a
+/// change costs to store. Every `compact_every` rows is fine for a small
+/// document and expensive for a large one: 64 keystrokes into a 2 MB
+/// document would rewrite 2 MB. So the tail is due once it has
+/// `compact_every` rows and has also grown to `compact_percent` of the
+/// snapshot's size, which keeps what is rewritten in proportion to what
+/// was written. `compact_at_most` rows is the limit whatever their size,
+/// because every join reads the tail. A row past a causal gap
 /// is merged in, gap and all, and heals when the missing update arrives (see
 /// [`yrby_core::compaction`]). The handshake is answered from the stored rows
 /// and the snapshot's stored state vector, without building the document.
@@ -47,6 +63,8 @@ const UPDATES: &str = "y_document_updates";
 #[derive(Clone)]
 pub struct DatabaseStore {
     compact_every: i64,
+    compact_percent: i64,
+    compact_at_most: i64,
     encrypt: bool,
 }
 
@@ -54,6 +72,8 @@ impl Default for DatabaseStore {
     fn default() -> Self {
         Self {
             compact_every: DEFAULT_COMPACT_EVERY,
+            compact_percent: DEFAULT_COMPACT_PERCENT,
+            compact_at_most: DEFAULT_COMPACT_AT_MOST,
             encrypt: false,
         }
     }
@@ -99,9 +119,71 @@ fn plain(error: impl std::fmt::Display) -> laravel::Error {
 }
 
 impl DatabaseStore {
+    /// The fewest tail rows a compaction folds.
     pub fn compact_every(mut self, rows: i64) -> Self {
         self.compact_every = rows.max(1);
         self
+    }
+
+    /// How large the tail has to be before it is folded, as a percentage
+    /// of the snapshot. Zero compacts every `compact_every` rows whatever
+    /// the document's size.
+    pub fn compact_percent(mut self, percent: i64) -> Self {
+        self.compact_percent = percent.max(0);
+        self
+    }
+
+    /// The most rows a tail holds before it is folded whatever its size.
+    pub fn compact_at_most(mut self, rows: i64) -> Self {
+        self.compact_at_most = rows.max(1);
+        self
+    }
+
+    /// Whether the document's tail is worth rewriting its snapshot for: it
+    /// has `compact_every` rows, and has reached `compact_percent` of the
+    /// snapshot's size or `compact_at_most` rows. One statement, since it
+    /// runs on every append. The length of a stored value is read without
+    /// reading the value.
+    async fn due(&self, id: i64) -> Result<bool, StoreError> {
+        let (every, percent, at_most) = (
+            self.compact_every,
+            self.compact_percent,
+            self.compact_at_most,
+        );
+        // MySQL casts to SIGNED where the others cast to BIGINT.
+        let mysql = matches!(
+            db::default_connection().map_err(error)?.driver(),
+            Driver::MySql | Driver::MariaDb
+        );
+        let due = if mysql {
+            db::query!(
+                "SELECT CAST(CASE
+                     WHEN tail.n < {every} THEN 0
+                     WHEN tail.n >= {at_most} THEN 1
+                     WHEN tail.bytes * 100 >= COALESCE((SELECT LENGTH(state) FROM y_documents WHERE id = {id}), 0) * {percent} THEN 1
+                     ELSE 0
+                 END AS SIGNED)
+                 FROM (SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(payload)), 0) AS bytes
+                       FROM y_document_updates WHERE document_id = {id}) tail"
+            )
+            .scalar::<i64>()
+            .await
+        } else {
+            db::query!(
+                "SELECT CAST(CASE
+                     WHEN tail.n < {every} THEN 0
+                     WHEN tail.n >= {at_most} THEN 1
+                     WHEN tail.bytes * 100 >= COALESCE((SELECT LENGTH(state) FROM y_documents WHERE id = {id}), 0) * {percent} THEN 1
+                     ELSE 0
+                 END AS BIGINT)
+                 FROM (SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(payload)), 0) AS bytes
+                       FROM y_document_updates WHERE document_id = {id}) tail"
+            )
+            .scalar::<i64>()
+            .await
+        }
+        .map_err(error)?;
+        Ok(due == Some(1))
     }
 
     /// Encrypt what this store writes from now on.
@@ -345,7 +427,8 @@ impl DatabaseStore {
                 .value::<Option<Vec<u8>>>("state")
                 .await?
                 .flatten();
-            tracing::debug!(document_id, rows = rows.len(), "[yrby] compacting");
+            let bytes = state.as_ref().map_or(0, Vec::len);
+            tracing::debug!(document_id, rows = rows.len(), bytes, "[yrby] compacting");
             let encrypt = self.encrypt;
             // Decrypting, merging and encrypting are CPU work, so they run on
             // the blocking pool. Laravel's spawn_blocking carries the app
@@ -424,12 +507,7 @@ impl DocumentStore for DatabaseStore {
             .map_err(error)?;
 
         // The trigger is at-or-over: concurrent appends can jump past it.
-        let rows = db::table(UPDATES)
-            .filter(col("document_id").eq(id))
-            .count()
-            .await
-            .map_err(error)?;
-        if rows >= self.compact_every.unsigned_abs() {
+        if self.due(id).await? {
             // The update is already durable, so the append has succeeded. A
             // failed compaction only leaves the tail longer; the next append
             // over the threshold tries again.
@@ -489,6 +567,12 @@ impl DocumentStore for DatabaseStore {
         task::spawn_blocking(move || {
             let state = state.map(|state| open(&key, state)).transpose()?;
             let tail = open_all(&key, tail)?;
+            // A tail can now be hundreds of rows, and each would go to the
+            // client as a frame of its own. Merged, they are one.
+            let tail = match compaction::merged_state(None, &tail).map_err(plain)? {
+                Some(merged) if tail.len() > 1 => vec![merged],
+                _ => tail,
+            };
             compaction::sync_diff(state.as_deref(), &tail, &state_vector).map_err(plain)
         })
         .await

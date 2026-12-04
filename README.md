@@ -880,10 +880,11 @@ Some things to know before you turn it on:
   the same cluster, and needs nothing.
 - Compactions and rotations need `READ COMMITTED`, which is Postgres's
   default, and refuse to run in a transaction with another isolation level.
-- A compaction never counts rows written by its own transaction as merged,
-  and an append inside a transaction doesn't rotate. So in tests that use
-  `refresh_database`, where a whole test is one transaction, the tail only
-  grows.
+- A compaction never counts rows written by its own transaction as merged.
+  So in tests that use `refresh_database`, where a whole test is one
+  transaction, documents read as they should but their tails only grow.
+- A change stored inside a `db::transaction` of yours doesn't rotate the
+  log, because the lock would be held until your transaction ends.
 - `insert_only_log::uninstall(tx)`, from a later migration, goes back to
   the plain table.
 
